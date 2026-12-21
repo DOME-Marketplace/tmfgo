@@ -36,7 +36,7 @@ func (svc *Service) ScheduleRetrieveAll() {
 // RetrieveAll retrieves all TMF objects of a given type.
 func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 	if !svc.proxyEnabled || svc.tmfClient == nil {
-		return errl.Errorf("cannot retrieve all remote objects: proxy is not enabled")
+		return nil
 	}
 
 	totalNumber := 0
