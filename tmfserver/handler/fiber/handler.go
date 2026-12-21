@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"log/slog"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	svc "github.com/DOME-Marketplace/tmfgo/tmfserver/service"
 	"github.com/gofiber/fiber/v2"
@@ -63,7 +64,7 @@ func (h *Handler) registerRoutes(app *fiber.App) {
 	// Individual resource operations (Get, Update, Delete)
 	tmfApi.Get("/:resourceName/:id", h.GetTMFObject)
 	tmfApi.Patch("/:resourceName/:id", h.UpdateTMFObject)
-	tmfApi.Delete("/:resourceName/:id", h.DeleteGenericObject)
+	tmfApi.Delete("/:resourceName/:id", h.DeleteTMFObject)
 
 }
 
@@ -233,8 +234,9 @@ func (h *Handler) GetTMFObject(c *fiber.Ctx) error {
 	return SendResponse(c, resp)
 }
 
-// DeleteGenericObject deletes a TMF object.
-func (h *Handler) DeleteGenericObject(c *fiber.Ctx) error {
+// DeleteTMFObject deletes a TMF object.
+func (h *Handler) DeleteTMFObject(c *fiber.Ctx) error {
+
 	resourceName := c.Params("resourceName")
 	if resourceName == "hub" {
 		slog.Debug("handling hub deletion")
@@ -288,6 +290,12 @@ func (h *Handler) ListTMFObjects(c *fiber.Ctx) error {
 // The service Request allows the service layer to be used for any framework (http, grpc, etc) and any transport.
 func (h *Handler) parseRequest(c *fiber.Ctx) (*svc.Request, error) {
 
+	// apiFamily is compulsory in all requests
+	apiFamily := c.Params("apiFamily")
+	if apiFamily == "" {
+		return nil, errl.Errorf("apiFamily is compulsory")
+	}
+
 	// resourceName is compulsory in all requests
 	resourceName := c.Params("resourceName")
 	if resourceName == "" {
@@ -298,6 +306,19 @@ func (h *Handler) parseRequest(c *fiber.Ctx) (*svc.Request, error) {
 	apiVersion := strings.ToLower(c.Params("apiVersion"))
 	if apiVersion == "" {
 		return nil, errl.Errorf("apiVersion is compulsory")
+	}
+
+	// Check that resourceName belongs to the apiFamily
+	rd := config.ResourceDefinition(resourceName)
+	if rd == nil {
+		return nil, errl.Errorf("unknown resource type: %s", resourceName)
+	}
+
+	// Fix resourceName in case it does not use proper capital letters
+	resourceName = rd.Name
+
+	if rd.ApiFamily != apiFamily {
+		return nil, errl.Errorf("resource %s does not belong to apiFamily %s", resourceName, apiFamily)
 	}
 
 	// Extract the JWT token from the Authorization header
@@ -330,7 +351,7 @@ func (h *Handler) parseRequest(c *fiber.Ctx) (*svc.Request, error) {
 	req := &svc.Request{
 		Method:       method,
 		Action:       action,
-		APIfamily:    c.Params("apiFamily"),
+		APIfamily:    apiFamily,
 		APIVersion:   apiVersion,
 		ResourceName: resourceName,
 		ID:           idParam,

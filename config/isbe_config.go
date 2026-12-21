@@ -47,7 +47,7 @@ var isbedevConfig = &Config{
 	},
 
 	PolicyFileName: "auth_policies.star",
-	VerifierServer: "https://idp.dev.cloud-w.envs.redisbe.com/auth/realms/dev-isbe",
+	VerifierServer: types.MustParseBaseURL("https://idp.dev.cloud-w.envs.redisbe.com/auth/realms/dev-isbe"),
 
 	Dbname:      "data/isbetmf.db",
 	ClonePeriod: DefaultClonePeriod,
@@ -95,7 +95,7 @@ var isbepreConfig = &Config{
 	},
 
 	PolicyFileName: "auth_policies.star",
-	VerifierServer: "https://idp.pre.portal.redisbe.com/auth/realms/pre-isbe",
+	VerifierServer: types.MustParseBaseURL("https://idp.pre.portal.redisbe.com/auth/realms/pre-isbe"),
 
 	Dbname:      "data/isbetmf.db",
 	ClonePeriod: DefaultClonePeriod,
@@ -143,7 +143,7 @@ var isbeproConfig = &Config{
 	},
 
 	PolicyFileName: "auth_policies.star",
-	VerifierServer: "https://idp.portal.redisbe.com/auth/realms/pro-isbe",
+	VerifierServer: types.MustParseBaseURL("https://idp.portal.redisbe.com/auth/realms/pro-isbe"),
 
 	Dbname:      "data/isbetmf.db",
 	ClonePeriod: DefaultClonePeriod,

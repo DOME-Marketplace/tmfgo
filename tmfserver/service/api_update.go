@@ -29,7 +29,7 @@ func (svc *Service) UpdateTMFObject(ctx context.Context, req *Request) *Response
 	}
 
 	// Ensure update metadata
-	if errorResponse := svc.verifyObjectOnUpdate(req, incomingObjectMap); errorResponse != nil {
+	if errorResponse := svc.verifyObjectOnUpdate(ctx, req, incomingObjectMap); errorResponse != nil {
 		data, _ := json.MarshalIndent(incomingObjectMap, "", "  ")
 		slog.Error(string(data))
 		return errorResponse

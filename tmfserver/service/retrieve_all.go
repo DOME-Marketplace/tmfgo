@@ -12,12 +12,15 @@ import (
 	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
-	"github.com/DOME-Marketplace/tmfgo/types"
 )
 
 const defaultDeleteInvalid = true
 
 func (svc *Service) ScheduleRetrieveAll() {
+	if !svc.proxyEnabled || svc.tmfClient == nil {
+		slog.Debug("skipping ScheduleRetrieveAll: proxy is not enabled")
+		return
+	}
 	go func() {
 		for {
 			// Retrieve all public resources at the beginning and every 15 minutes
@@ -32,6 +35,9 @@ func (svc *Service) ScheduleRetrieveAll() {
 
 // RetrieveAll retrieves all TMF objects of a given type.
 func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
+	if !svc.proxyEnabled || svc.tmfClient == nil {
+		return errl.Errorf("cannot retrieve all remote objects: proxy is not enabled")
+	}
 
 	totalNumber := 0
 	totalInvalidObjects := 0
@@ -43,7 +49,7 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 
 	summaryCounts := make(map[string]counts)
 
-	publicResources := types.GetPublicResources()
+	publicResources := config.PublicResourceNames()
 	for _, resource := range publicResources {
 
 		// Create a Request for listing all ProductOfferings
@@ -89,26 +95,22 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 			// Iterate through validation results and print the errors
 			for _, vr := range invalidObjects {
 
+				// Temporary logs to detect if catalog objects are being detected as invalid
+				if resource == config.Catalog {
+					slog.Error("Catalog object detected as invalid (not deleting it)", "object_id", vr.ObjectID)
+				}
+
 				// Delete the offending object if deleteInvalid is true, but don't delete categories or catalogs
-				if deleteInvalid && resource != types.Category && resource != types.Catalog {
-					pathPrefix, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-					if err != nil {
-						slog.Error("failed to get path prefix", "error", err, "resourceName", req.ResourceName)
-						continue
-					}
-					path := fmt.Sprintf("%s/%s", pathPrefix, vr.ObjectID)
-
-					upstreamHeaders := map[string]string{
-						"Authorization": "Bearer " + req.AuthUser.AccessToken,
-						"Accept":        "application/json",
-						"Content-Type":  "application/json",
-					}
-
-					fmt.Printf("##### Deleting invalid object: %s %s\n", req.ResourceName, vr.ObjectID)
-
-					resp, _, err := svc.tmfClient.Delete(ctx, path, upstreamHeaders)
-					if err != nil || resp.StatusCode >= 300 {
-						slog.Error("failed to delete invalid object", "error", err, "status_code", resp.StatusCode, "path", path)
+				if deleteInvalid && resource != config.Category && resource != config.Catalog {
+					if vr.ObjectID == "" {
+						slog.Error("cannot delete invalid object with empty ID", "resourceName", req.ResourceName)
+					} else {
+						delReq := *req
+						delReq.ID = vr.ObjectID
+						fmt.Printf("##### Deleting invalid object: %s %s\n", req.ResourceName, vr.ObjectID)
+						if err := svc.tmfClient.TMFDelete(ctx, &delReq); err != nil {
+							slog.Error("failed to delete invalid object", "error", err, "resourceName", req.ResourceName, "id", vr.ObjectID)
+						}
 					}
 
 					// Print a useful message for each validation error

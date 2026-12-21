@@ -407,19 +407,11 @@ func (h *AdminHandler) Upstream(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusBadRequest).SendString("No routing entries found in the file")
 		}
 
-		// Loop the entries to check that host, port and path are valid
+		// Loop the entries to check that url is valid
 		for _, entry := range newUpstreamEntries {
-			if entry.Host == "" {
-				slog.Error("Invalid host in the file", "filename", fileHeader.Filename)
-				return c.Status(fiber.StatusBadRequest).SendString("Invalid host in the file")
-			}
-			if entry.Port == 0 {
-				slog.Error("Invalid port in the file", "filename", fileHeader.Filename)
-				return c.Status(fiber.StatusBadRequest).SendString("Invalid port in the file")
-			}
-			if entry.Path == "" {
-				slog.Error("Invalid path in the file", "filename", fileHeader.Filename)
-				return c.Status(fiber.StatusBadRequest).SendString("Invalid path in the file")
+			if entry.URL.IsZero() {
+				slog.Error("Invalid URL in the file", "filename", fileHeader.Filename)
+				return c.Status(fiber.StatusBadRequest).SendString("Invalid URL in the file")
 			}
 		}
 

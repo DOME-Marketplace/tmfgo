@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,8 @@ import (
 // TestLocalCRUDAndListGenericObject exercises the CRUD functions in a local database.
 func TestLocalCRUDAndListGenericObject(t *testing.T) {
 	s := newLocalTestService(t)
+	seedOrganization(t, s, testSeller)
+	seedOrganization(t, s, s.ServerOperatorDid)
 
 	// We will manage a productOffering object
 	apiFamily := "productCatalogManagement"
@@ -46,8 +50,8 @@ func TestLocalCRUDAndListGenericObject(t *testing.T) {
 		"@type": resourceName,
 		"name":  "Test Product",
 		"relatedParty": []map[string]any{
-			{"role": "Seller", "name": testSeller},
-			{"role": "SellerOperator", "name": testServerOperator},
+			{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller", "@referredType": "Organization"},
+			{"id": "urn:ngsi-ld:organization:" + testServerOperator, "name": testServerOperator, "role": "SellerOperator", "@referredType": "Organization"},
 		},
 	}
 	requestBody, _ := json.Marshal(createObj)
@@ -156,8 +160,13 @@ func TestLocalCRUDAndListGenericObject(t *testing.T) {
 		t.Fatalf("expected 0 objects, got %d", len(responseObjects))
 	}
 
-	if response.Headers["X-Total-Count"] != "0" {
-		t.Fatalf("expected X-Total-Count=0, got %s", response.Headers["X-Total-Count"])
+	if response.Headers["X-Result-Count"] != "0" {
+		t.Fatalf("expected X-Result-Count=0, got %s", response.Headers["X-Result-Count"])
+	}
+	// X-Total-Count intentionally reflects the unfiltered SQL COUNT(*) OVER() for performance;
+	// X-Result-Count reflects the number of authorized objects returned in this page.
+	if response.Headers["X-Total-Count"] != "1" {
+		t.Fatalf("expected X-Total-Count=1, got %s", response.Headers["X-Total-Count"])
 	}
 
 	// Now, update the object modifying the lifecycleStatus to "Launched"
@@ -291,6 +300,8 @@ func TestLocalCRUDAndListGenericObject(t *testing.T) {
 // Try to create an object which is not managed by the server operator
 func TestLocalForeignerCreate(t *testing.T) {
 	s := newLocalTestService(t)
+	seedOrganization(t, s, "VATES-11111111K")
+	seedOrganization(t, s, "VATES-222222K")
 
 	apiFamily := "productCatalogManagement"
 	resourceName := "productOffering"
@@ -308,8 +319,8 @@ func TestLocalForeignerCreate(t *testing.T) {
 		"@type": resourceName,
 		"name":  "Test Product",
 		"relatedParty": []map[string]any{
-			{"role": "Seller", "name": "did:elsi:VATES-11111111K"},
-			{"role": "SellerOperator", "name": "did:elsi:VATES-222222K"},
+			{"id": "urn:ngsi-ld:organization:did:elsi:VATES-11111111K", "name": "did:elsi:VATES-11111111K", "role": "Seller", "@referredType": "Organization"},
+			{"id": "urn:ngsi-ld:organization:did:elsi:VATES-222222K", "name": "did:elsi:VATES-222222K", "role": "SellerOperator", "@referredType": "Organization"},
 		},
 	}
 	bCreate, _ := json.Marshal(createObj)
@@ -474,16 +485,39 @@ func newReq(method, action, api, resource, id string, body []byte, qp url.Values
 	}
 }
 
-// fakeDelivery records delivered payloads for assertions
-type fakeDelivery struct{ deliveries []any }
+// fakeDelivery records delivered payloads for assertions safely across goroutines.
+type fakeDelivery struct {
+	mu         sync.Mutex
+	deliveries []any
+	ch         chan any
+}
 
 func (f *fakeDelivery) Deliver(_ *notifications.Subscription, payload any) error {
+	f.mu.Lock()
 	f.deliveries = append(f.deliveries, payload)
+	f.mu.Unlock()
+	if f.ch != nil {
+		select {
+		case f.ch <- payload:
+		default:
+		}
+	}
 	return nil
+}
+
+func (f *fakeDelivery) Deliveries() []any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]any, len(f.deliveries))
+	copy(cp, f.deliveries)
+	return cp
 }
 
 func TestCreateGenericObjectPublishesEvent(t *testing.T) {
 	s := newLocalTestService(t)
+	seedOrganization(t, s, testSeller)
+	seedOrganization(t, s, s.ServerOperatorDid)
+	seedOrganization(t, s, "VATES-11111111K")
 
 	// To authenticate as a seller
 	sellerUser, err := s.ProcessAccessToken(testSellerAccessToken)
@@ -493,7 +527,7 @@ func TestCreateGenericObjectPublishesEvent(t *testing.T) {
 
 	// Replace notifications manager with one that uses fake delivery
 	memStore := notifications.NewMemoryStore()
-	fdel := &fakeDelivery{}
+	fdel := &fakeDelivery{ch: make(chan any, 4)}
 	s.notif = notifications.NewManager(memStore, fdel)
 
 	// Create a subscription to receive create events
@@ -514,7 +548,7 @@ func TestCreateGenericObjectPublishesEvent(t *testing.T) {
 		"version": "1.0",
 		"name":    "Test Product Offering",
 		"relatedParty": []map[string]any{
-			{"role": "Seller", "id": "did:elsi:VATES-11111111K"},
+			{"id": "urn:ngsi-ld:organization:did:elsi:VATES-11111111K", "name": "did:elsi:VATES-11111111K", "role": "Seller", "@referredType": "Organization"},
 		},
 	}
 	b, _ := json.Marshal(obj)
@@ -536,14 +570,19 @@ func TestCreateGenericObjectPublishesEvent(t *testing.T) {
 		t.Fatalf("expected 201, got %d", resp.StatusCode)
 	}
 
-	// Wait briefly for goroutine delivery
-	time.Sleep(200 * time.Millisecond)
+	// Wait for goroutine delivery
+	select {
+	case <-fdel.ch:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for event delivery")
+	}
 
-	if len(fdel.deliveries) != 1 {
-		t.Fatalf("expected 1 delivery, got %d", len(fdel.deliveries))
+	deliveries := fdel.Deliveries()
+	if len(deliveries) != 1 {
+		t.Fatalf("expected 1 delivery, got %d", len(deliveries))
 	}
 	// Basic payload shape assertions
-	payload, ok := fdel.deliveries[0].(map[string]any)
+	payload, ok := deliveries[0].(map[string]any)
 	if !ok {
 		t.Fatalf("payload not a map")
 	}
@@ -630,4 +669,274 @@ func TestServiceWithMockRuleEngine(t *testing.T) {
 	if !called {
 		t.Fatalf("expected mock PDP Authorize to be called")
 	}
+}
+
+func TestWriteRejectsInvalidRelatedParty(t *testing.T) {
+	s := newISBEDEVTestService(t)
+	seedOrganization(t, s, testSeller)
+	seedOrganization(t, s, s.ServerOperatorDid)
+	sellerUser := &types.AuthUser{
+		IsAuthenticated:        true,
+		OrganizationIdentifier: testSeller,
+		IsLEAR:                 true,
+		ProductCreatePower:     true,
+		ProductUpdatePower:     true,
+		ProductDeletePower:     true,
+	}
+	adminUser := &types.AuthUser{
+		IsAuthenticated:        true,
+		OrganizationIdentifier: s.ServerOperatorDid,
+		IsLEAR:                 true,
+		ProductCreatePower:     true,
+		ProductUpdatePower:     true,
+		ProductDeletePower:     true,
+	}
+
+	validSeller := []map[string]any{
+		{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller", "@referredType": "Organization"},
+		{"id": "urn:ngsi-ld:organization:" + s.ServerOperatorDid, "name": s.ServerOperatorDid, "role": "SellerOperator", "@referredType": "Organization"},
+	}
+
+	cases := []struct {
+		name         string
+		action       HttpAction
+		method       string
+		resourceName string
+		apiFamily    string
+		id           string
+		user         *types.AuthUser
+		payload      map[string]any
+		wantSubstr   string
+	}{
+		{
+			name:         "CREATE missing @referredType in relatedParty",
+			action:       ActionCREATE,
+			method:       "POST",
+			resourceName: "productOffering",
+			apiFamily:    "productCatalogManagement",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type": "productOffering",
+				"name":  "Bad Offering",
+				"relatedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller"},
+					{"id": "urn:ngsi-ld:organization:" + testServerOperator, "name": testServerOperator, "role": "SellerOperator", "@referredType": "Organization"},
+				},
+			},
+			wantSubstr: "/relatedParty/0: required property '@referredType' not found",
+		},
+		{
+			name:         "CREATE missing id in relatedParty",
+			action:       ActionCREATE,
+			method:       "POST",
+			resourceName: "productOffering",
+			apiFamily:    "productCatalogManagement",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type": "productOffering",
+				"name":  "Bad Offering",
+				"relatedParty": []map[string]any{
+					{"name": testSeller, "role": "Seller", "@referredType": "Organization"},
+					{"id": "urn:ngsi-ld:organization:" + testServerOperator, "name": testServerOperator, "role": "SellerOperator", "@referredType": "Organization"},
+				},
+			},
+			wantSubstr: "/relatedParty/0: required property 'id' not found",
+		},
+		{
+			name:         "CREATE broken caller-provided Seller is not overwritten",
+			action:       ActionCREATE,
+			method:       "POST",
+			resourceName: "productOffering",
+			apiFamily:    "productCatalogManagement",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type": "productOffering",
+				"name":  "Broken Seller",
+				"relatedParty": []map[string]any{
+					{"role": "Seller"},
+				},
+			},
+			wantSubstr: "required property 'id' not found",
+		},
+		{
+			name:         "CREATE missing @referredType in engagedParty",
+			action:       ActionCREATE,
+			method:       "POST",
+			resourceName: "agreement",
+			apiFamily:    "agreementManagement",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type":         "agreement",
+				"name":          "Bad Agreement",
+				"agreementType": "commercial",
+				"agreementItem": []map[string]any{
+					{"productOffering": []map[string]any{{"id": "urn:ngsi-ld:product-offering:ref", "name": "Ref"}}},
+				},
+				"relatedParty": validSeller,
+				"engagedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller"},
+				},
+			},
+			wantSubstr: "/engagedParty/0: required property '@referredType' not found",
+		},
+		{
+			name:         "UPDATE missing role in engagedParty",
+			action:       ActionUPDATE,
+			method:       "PATCH",
+			resourceName: "agreement",
+			apiFamily:    "agreementManagement",
+			id:           "urn:ngsi-ld:agreement:test-1",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type": "agreement",
+				"engagedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "@referredType": "Organization"},
+				},
+			},
+			wantSubstr: "/engagedParty/0: required property 'role' not found",
+		},
+		{
+			name:         "UPDATE missing @referredType in relatedParty",
+			action:       ActionUPDATE,
+			method:       "PATCH",
+			resourceName: "productOffering",
+			apiFamily:    "productCatalogManagement",
+			id:           "urn:ngsi-ld:product-offering:test-1",
+			user:         sellerUser,
+			payload: map[string]any{
+				"@type": "productOffering",
+				"relatedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller"},
+				},
+			},
+			wantSubstr: "/relatedParty/0: required property '@referredType' not found",
+		},
+		{
+			name:         "REPLACE missing @referredType in relatedParty",
+			action:       ActionCREATE,
+			method:       "PUT",
+			resourceName: "productOffering",
+			apiFamily:    "productCatalogManagement",
+			id:           "urn:ngsi-ld:product-offering:test-1",
+			user:         adminUser,
+			payload: map[string]any{
+				"@type": "productOffering",
+				"name":  "Bad Replace",
+				"relatedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "role": "Seller"},
+				},
+			},
+			wantSubstr: "/relatedParty/0: required property '@referredType' not found",
+		},
+		{
+			name:         "REPLACE missing role in engagedParty",
+			action:       ActionCREATE,
+			method:       "PUT",
+			resourceName: "agreement",
+			apiFamily:    "agreementManagement",
+			id:           "urn:ngsi-ld:agreement:test-1",
+			user:         adminUser,
+			payload: map[string]any{
+				"@type":         "agreement",
+				"name":          "Bad Replace Agreement",
+				"agreementType": "commercial",
+				"agreementItem": []map[string]any{
+					{"productOffering": []map[string]any{{"id": "urn:ngsi-ld:product-offering:ref", "name": "Ref"}}},
+				},
+				"relatedParty": validSeller,
+				"engagedParty": []map[string]any{
+					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "@referredType": "Organization"},
+				},
+			},
+			wantSubstr: "/engagedParty/0: required property 'role' not found",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+			req := &Request{
+				Method:       tc.method,
+				Action:       tc.action,
+				APIfamily:    tc.apiFamily,
+				APIVersion:   "v4",
+				ResourceName: tc.resourceName,
+				ID:           tc.id,
+				Body:         b,
+				AuthUser:     *tc.user,
+			}
+
+			var resp *Response
+			switch tc.method {
+			case "POST":
+				resp = s.CreateTMFObject(context.Background(), req)
+			case "PATCH":
+				resp = s.UpdateTMFObject(context.Background(), req)
+			case "PUT":
+				resp = s.ReplaceTMFObject(context.Background(), req)
+			default:
+				t.Fatalf("unsupported method: %s", tc.method)
+			}
+
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d (body: %v)", resp.StatusCode, resp.Body)
+			}
+			bodyBytes, _ := json.Marshal(resp.Body)
+			if !strings.Contains(string(bodyBytes), tc.wantSubstr) {
+				t.Fatalf("expected response body to contain %q, got %s", tc.wantSubstr, string(bodyBytes))
+			}
+		})
+	}
+
+	t.Run("CREATE with omitted relatedParty still succeeds via SetSellerInfo", func(t *testing.T) {
+		b, _ := json.Marshal(map[string]any{
+			"@type": "productOffering",
+			"name":  "Auto Seller Offering",
+		})
+		req := &Request{
+			Method:       "POST",
+			Action:       ActionCREATE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: "productOffering",
+			Body:         b,
+			AuthUser:     *sellerUser,
+		}
+		resp := s.CreateTMFObject(context.Background(), req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (body: %v)", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+func seedOrganization(t *testing.T, s *Service, orgID string) string {
+	t.Helper()
+	rec, err := repository.TMFRecordFromOrganizationAndToken(&repository.Organization{
+		OrganizationIdentifier: orgID,
+		Organization:           orgID,
+		Country:                "ES",
+	}, nil)
+	if err != nil {
+		t.Fatalf("build org record for %s: %v", orgID, err)
+	}
+	req := &Request{
+		Method:       http.MethodPost,
+		Action:       ActionCREATE,
+		APIfamily:    "party",
+		APIVersion:   "v4",
+		ResourceName: "organization",
+		ID:           rec.ID,
+	}
+	if existing, err := s.storage.GetObject(req, rec.ID, "organization"); err != nil {
+		t.Fatalf("check org %s: %v", orgID, err)
+	} else if existing != nil {
+		return rec.ID
+	}
+	if err := s.storage.CreateObject(req, rec); err != nil {
+		t.Fatalf("seed org %s: %v", orgID, err)
+	}
+	return rec.ID
 }

@@ -527,7 +527,7 @@ func (repo *DBService) ListObjects(req *types.Request, filter ObjectFilter) ([]T
 		return nil, 0, errl.Errorf("failed to build select query: %w", err)
 	}
 	if !healthRequest {
-		fmt.Printf("SQL: %s\nARGS: %v\n", baseQuery, args)
+		slog.Debug("dbLayer: listObjects SQL", "sql", baseQuery, "args", args)
 	}
 
 	var objs []TMFRecord

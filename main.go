@@ -80,47 +80,34 @@ func main() {
 	// And set the default logging system for all components
 	slog.SetDefault(slog.New(sqlog))
 
-	// Detect if we are running as PID=1 (an init process in a container),
-	// and act accordingly.
-	runAsInit := init || ourPid == 1
-
-	if runAsInit {
+	// Detect if we are running as PID=1 (an init process in a container), and act accordingly.
+	if init || ourPid == 1 {
 		// Exclude the name of the program from the list of arguments
 		args := os.Args[1:]
 		runAsInitProcess(args)
-	} else {
-		slog.Info("We are the NORMAL process!", "environment", environment, "debug", debugFlag, "restartHour", restartHour, "restartMinute", restartMinute)
-
-		// Generate a default configuration suitable for the environment
-		configuration, err := config.LoadConfig(environment, debugFlag)
-		if err != nil {
-			slog.Error("Failed to load configuration", slog.Any("error", err))
-			os.Exit(1)
-		}
-		slog.Info("Configuration loaded", "environment", configuration.Environment, "debug", configuration.Debug, "proxy", configuration.ProxyEnabled)
-
-		// Set restart schedule
-		configuration.RestartHour = restartHour
-		configuration.RestartMinute = restartMinute
-
-		err = runNormalProcess(configuration, deleteInvalid)
-		if err != nil {
-			slog.Error("failed to run normal process", slog.Any("error", err))
-			os.Exit(1)
-		}
+		return
 	}
 
-}
+	slog.Info("We are a NORMAL process!", "environment", environment, "debug", debugFlag, "restartHour", restartHour, "restartMinute", restartMinute)
 
-func cleanup(db *repository.DBService) {
-	// This deferred function will run!
-	fmt.Println("Running deferred cleanup functions...")
+	// Generate a default configuration suitable for the environment
+	configuration, err := config.LoadConfig(environment, debugFlag)
+	if err != nil {
+		slog.Error("Failed to load configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+	slog.Info("Configuration loaded", "environment", configuration.Environment, "debug", configuration.Debug, "proxy", configuration.ProxyEnabled)
 
-	// Close database connection (triggers WAL cleanup)
-	fmt.Println("Closing database connection and exiting...")
-	_ = db.Close()
+	// Set restart schedule
+	configuration.RestartHour = restartHour
+	configuration.RestartMinute = restartMinute
 
-	fmt.Println("Database connections closed.")
+	err = runNormalProcess(configuration, deleteInvalid)
+	if err != nil {
+		slog.Error("failed to run normal process", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 }
 
 // runNormalProcess starts the TMF API server and handles its lifecycle,
@@ -152,7 +139,7 @@ func runNormalProcess(configuration *config.Config, deleteInvalid bool) error {
 		return errl.Errorf("failed to create rules engine: %w", err)
 	}
 
-	// Create the service, which will use the database and the rules engine
+	// Create the TMForum service, which will use the database and the rules engine
 	tmfService, err := service.NewTMFService(configuration, dbService, rulesEngine)
 	if err != nil {
 		return errl.Errorf("failed to create service: %w", err)
@@ -166,8 +153,10 @@ func runNormalProcess(configuration *config.Config, deleteInvalid bool) error {
 		return nil
 	}
 
-	// Schedule retrieve all
-	tmfService.ScheduleRetrieveAll()
+	// Schedule retrieve all when running in proxy mode
+	if configuration.ProxyEnabled {
+		tmfService.ScheduleRetrieveAll()
+	}
 
 	// Create Fiber web server with custom configuration
 	webServer := fiber.New(fiber.Config{
@@ -403,4 +392,15 @@ func runAsInitProcess(args []string) {
 	_, _ = cmd.Process.Wait()
 
 	slog.Info("INIT: exiting init process")
+}
+
+func cleanup(db *repository.DBService) {
+	// This deferred function will run!
+	fmt.Println("Running deferred cleanup functions...")
+
+	// Close database connection (triggers WAL cleanup)
+	fmt.Println("Closing database connection and exiting...")
+	_ = db.Close()
+
+	fmt.Println("Database connections closed.")
 }

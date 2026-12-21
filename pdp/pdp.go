@@ -151,7 +151,7 @@ func (m *PDP) bufferedParseAndCompileFile(scriptname string) (*threadEntry, erro
 	return threadEntry, nil
 }
 
-// reset checks if the thread entry needs to be recompiled
+// reset recompiles the policy file if it has been modified.
 func (m *PDP) reset(te *threadEntry) error {
 	entry, err := m.fileCache.Get(te.scriptname)
 	if err != nil {
@@ -205,7 +205,7 @@ func (m *PDP) evaluateDecision(decision Decision, input StarTMFMap) (bool, error
 		return false, errl.Errorf("invalid entry type in the pool")
 	}
 
-	// Check if the thread is still valid. If not, we need to recompile the file.
+	// Check makes sure that the entry is still valid, recompiling the file if needed.
 	err := m.reset(entry)
 	if err != nil {
 		return false, err

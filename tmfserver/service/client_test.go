@@ -1,8 +1,21 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/DOME-Marketplace/tmfgo/config"
+	"github.com/DOME-Marketplace/tmfgo/tmfserver/notifications"
+	"github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
+	"github.com/DOME-Marketplace/tmfgo/types"
+	"github.com/hesusruiz/utils/htc"
 )
 
 func TestURLProcessing(t *testing.T) {
@@ -36,4 +49,700 @@ func TestURLProcessing(t *testing.T) {
 		t.Errorf("Expected %s, got %s", "https://tmf.mycredential.eu:9191/path/to/resource?pepe=juan,luis", uu.String())
 	}
 
+}
+
+const validOfferingResponse = `{"id":"1","href":"/tmf-api/productCatalogManagement/v4/productOffering/1","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`
+
+func TestTMFClient_URLConstruction(t *testing.T) {
+	var (
+		gotMethod     string
+		gotEscPath    string
+		gotQuery      url.Values
+		gotAuthHeader string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotEscPath = r.URL.EscapedPath()
+		gotQuery = r.URL.Query()
+		gotAuthHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(validOfferingResponse))
+		case http.MethodPut:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validOfferingResponse))
+		case http.MethodPatch:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validOfferingResponse))
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(&TMFClientConfig{
+		BaseURL: types.MustParseBaseURL(srv.URL),
+		Timeout: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewClient unexpected error: %v", err)
+	}
+	ctx := context.Background()
+
+	t.Run("TMFPost targets collection URL and omits empty Authorization", func(t *testing.T) {
+		req := &Request{ResourceName: "productOffering", APIfamily: "productCatalogManagement"}
+		obj := repository.TMFObjectMap{"name": "offer"}
+		if _, err := client.TMFPost(ctx, req, obj); err != nil {
+			t.Fatalf("TMFPost unexpected error: %v", err)
+		}
+		if gotMethod != http.MethodPost || gotEscPath != "/tmf-api/productCatalogManagement/v4/productOffering" {
+			t.Errorf("got %s %s", gotMethod, gotEscPath)
+		}
+		if gotAuthHeader != "" {
+			t.Errorf("expected empty Authorization header, got %q", gotAuthHeader)
+		}
+	})
+
+	t.Run("TMFPut escapes ID segment and sets Bearer token", func(t *testing.T) {
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "put/id:1",
+		}
+		req.AuthUser.AccessToken = "tok-123"
+		obj := repository.TMFObjectMap{"name": "offer"}
+		if _, err := client.TMFPut(ctx, req, obj); err != nil {
+			t.Fatalf("TMFPut unexpected error: %v", err)
+		}
+		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/put%2Fid:1"
+		if gotMethod != http.MethodPut || gotEscPath != wantPath {
+			t.Errorf("got %s %s, want PUT %s", gotMethod, gotEscPath, wantPath)
+		}
+		if gotAuthHeader != "Bearer tok-123" {
+			t.Errorf("Authorization = %q, want %q", gotAuthHeader, "Bearer tok-123")
+		}
+	})
+
+	t.Run("TMFPatch escapes ID segment", func(t *testing.T) {
+		req := &Request{ResourceName: "productOffering", APIfamily: "productCatalogManagement", ID: "a/b?c=1"}
+		patch := repository.TMFObjectMap{"name": "updated"}
+		if _, err := client.TMFPatch(ctx, req, patch); err != nil {
+			t.Fatalf("TMFPatch unexpected error: %v", err)
+		}
+		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/a%2Fb%3Fc=1"
+		if gotMethod != http.MethodPatch || gotEscPath != wantPath {
+			t.Errorf("got %s %s, want PATCH %s", gotMethod, gotEscPath, wantPath)
+		}
+		if len(gotQuery) != 0 {
+			t.Errorf("expected no injected query params, got %v", gotQuery)
+		}
+	})
+
+	t.Run("TMFDelete escapes ID segment", func(t *testing.T) {
+		req := &Request{ResourceName: "productOffering", APIfamily: "productCatalogManagement", ID: "id/1#frag"}
+		if err := client.TMFDelete(ctx, req); err != nil {
+			t.Fatalf("TMFDelete unexpected error: %v", err)
+		}
+		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/id%2F1%23frag"
+		if gotMethod != http.MethodDelete || gotEscPath != wantPath {
+			t.Errorf("got %s %s, want DELETE %s", gotMethod, gotEscPath, wantPath)
+		}
+	})
+
+	t.Run("TMFGetList encodes query without mutating caller map", func(t *testing.T) {
+		callerParams := url.Values{"fields": {"name,status"}}
+		if _, _, err := client.TMFGetList(ctx, "productOffering", callerParams, 25, 50, nil, nil, true); err != nil {
+			t.Fatalf("TMFGetList unexpected error: %v", err)
+		}
+		if gotMethod != http.MethodGet || gotEscPath != "/tmf-api/productCatalogManagement/v4/productOffering" {
+			t.Errorf("got %s %s", gotMethod, gotEscPath)
+		}
+		wantSent := url.Values{"fields": {"name,status"}, "limit": {"25"}, "offset": {"50"}}
+		if !reflect.DeepEqual(gotQuery, wantSent) {
+			t.Errorf("sent query = %v, want %v", gotQuery, wantSent)
+		}
+		wantCaller := url.Values{"fields": {"name,status"}}
+		if !reflect.DeepEqual(callerParams, wantCaller) {
+			t.Errorf("callerParams was mutated: got %v, want %v", callerParams, wantCaller)
+		}
+	})
+
+	t.Run("TMFGetList handles nil queryParams", func(t *testing.T) {
+		if _, _, err := client.TMFGetList(ctx, "productOffering", nil, 10, 0, nil, nil, true); err != nil {
+			t.Fatalf("TMFGetList(nil) unexpected error: %v", err)
+		}
+		wantSent := url.Values{"limit": {"10"}, "offset": {"0"}}
+		if !reflect.DeepEqual(gotQuery, wantSent) {
+			t.Errorf("sent query = %v, want %v", gotQuery, wantSent)
+		}
+	})
+
+	t.Run("Get rejects zero RequestURL", func(t *testing.T) {
+		if _, err := client.Get(ctx, types.RequestURL{}, nil); err == nil {
+			t.Fatalf("expected error for zero RequestURL")
+		}
+	})
+}
+
+func TestTMFClient_HTCRetriesAndConfig(t *testing.T) {
+	t.Run("NewClient nil uses defaults", func(t *testing.T) {
+		c, err := NewClient(nil)
+		if err != nil {
+			t.Fatalf("NewClient(nil) unexpected error: %v", err)
+		}
+		if c.PageSize() != 100 {
+			t.Errorf("PageSize() = %d, want 100", c.PageSize())
+		}
+	})
+
+	t.Run("NewClient rejects invalid htc config", func(t *testing.T) {
+		_, err := NewClient(&TMFClientConfig{
+			HTC: &htc.Config{
+				RateLimitMode: htc.RateLimitNone,
+				MinInterval:   10 * time.Millisecond,
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected error for invalid htc.Config")
+		}
+	})
+
+	t.Run("GET retries transient 429 and 503 then succeeds", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"message":"temp down"}`))
+			case 2:
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"slow down"}`))
+			default:
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		defer srv.Close()
+
+		c, err := NewClient(&TMFClientConfig{
+			BaseURL: types.MustParseBaseURL(srv.URL),
+			HTC: &htc.Config{
+				MaxRetries:  2,
+				InitialWait: 5 * time.Millisecond,
+				MaxWait:     20 * time.Millisecond,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewClient unexpected error: %v", err)
+		}
+
+		resp, err := c.Get(context.Background(), types.MustParseRequestURL(srv.URL+"/test"), nil)
+		if err != nil {
+			t.Fatalf("Get unexpected error: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK || resp.Attempts != 3 {
+			t.Errorf("got status=%d attempts=%d, want status=200 attempts=3", resp.StatusCode, resp.Attempts)
+		}
+	})
+
+	t.Run("TMFPost does not retry 503 by default and returns ApiError", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"503","reason":"unavailable","message":"try later"}`))
+		}))
+		defer srv.Close()
+
+		c, err := NewClient(&TMFClientConfig{
+			BaseURL: types.MustParseBaseURL(srv.URL),
+			HTC: &htc.Config{
+				MaxRetries:  2,
+				InitialWait: 5 * time.Millisecond,
+				MaxWait:     20 * time.Millisecond,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewClient unexpected error: %v", err)
+		}
+
+		req := &Request{ResourceName: "productOffering", APIfamily: "productCatalogManagement"}
+		_, err = c.TMFPost(context.Background(), req, repository.TMFObjectMap{"name": "offer"})
+		if err == nil {
+			t.Fatalf("expected ApiError from TMFPost on 503")
+		}
+		var apiErr *ApiError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *ApiError, got %T: %v", err, err)
+		}
+		if apiErr.statusCode != http.StatusServiceUnavailable {
+			t.Errorf("apiErr.statusCode = %d, want 503", apiErr.statusCode)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("POST attempts = %d, want 1 (no retries by default)", got)
+		}
+	})
+
+	t.Run("context cancellation aborts retry backoff", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c, err := NewClient(&TMFClientConfig{
+			BaseURL: types.MustParseBaseURL(srv.URL),
+			HTC: &htc.Config{
+				MaxRetries:  5,
+				InitialWait: 2 * time.Second,
+				MaxWait:     5 * time.Second,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewClient unexpected error: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		_, err = c.Get(ctx, types.MustParseRequestURL(srv.URL+"/test"), nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded, got %v", err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("attempts = %d, want 1", got)
+		}
+	})
+}
+
+func TestTMFClient_TMFGet(t *testing.T) {
+	var (
+		hits        atomic.Int32
+		gotEscPath  string
+		gotQuery    url.Values
+		gotAccept   string
+		gotCT       string
+		gotAuth     string
+		respStatus  int
+		respPayload string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotEscPath = r.URL.EscapedPath()
+		gotQuery = r.URL.Query()
+		gotAccept = r.Header.Get("Accept")
+		gotCT = r.Header.Get("Content-Type")
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(respStatus)
+		if respPayload != "" {
+			_, _ = w.Write([]byte(respPayload))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(&TMFClientConfig{
+		BaseURL: types.MustParseBaseURL(srv.URL),
+		HTC: &htc.Config{
+			DisableRetries: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient unexpected error: %v", err)
+	}
+	ctx := context.Background()
+
+	t.Run("success without token and without lastUpdate or relatedParty", func(t *testing.T) {
+		respStatus = http.StatusOK
+		respPayload = `{"id":"id/1?x=2","name":"minimal"}`
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "id/1?x=2",
+		}
+
+		obj, err := c.TMFGet(ctx, req)
+		if err != nil {
+			t.Fatalf("TMFGet unexpected error: %v", err)
+		}
+		if obj == nil || obj.ID() != "id/1?x=2" {
+			t.Fatalf("unexpected object: %+v", obj)
+		}
+		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/id%2F1%3Fx=2"
+		if gotEscPath != wantPath {
+			t.Errorf("EscapedPath = %q, want %q", gotEscPath, wantPath)
+		}
+		if len(gotQuery) != 0 {
+			t.Errorf("unexpected query params: %v", gotQuery)
+		}
+		if gotAccept != "application/json" {
+			t.Errorf("Accept = %q, want application/json", gotAccept)
+		}
+		if gotCT != "" {
+			t.Errorf("expected no Content-Type on GET, got %q", gotCT)
+		}
+		if gotAuth != "" {
+			t.Errorf("expected empty Authorization header, got %q", gotAuth)
+		}
+	})
+
+	t.Run("sets Bearer token when provided", func(t *testing.T) {
+		respStatus = http.StatusOK
+		respPayload = `{"id":"1","name":"with-auth"}`
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "1",
+		}
+		req.AuthUser.AccessToken = "secret-token"
+
+		if _, err := c.TMFGet(ctx, req); err != nil {
+			t.Fatalf("TMFGet unexpected error: %v", err)
+		}
+		if gotAuth != "Bearer secret-token" {
+			t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer secret-token")
+		}
+	})
+
+	t.Run("404 returns nil nil", func(t *testing.T) {
+		respStatus = http.StatusNotFound
+		respPayload = `{"message":"not found"}`
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "missing",
+		}
+
+		obj, err := c.TMFGet(ctx, req)
+		if err != nil || obj != nil {
+			t.Fatalf("expected (nil, nil), got (%+v, %v)", obj, err)
+		}
+	})
+
+	t.Run("500 returns ApiError", func(t *testing.T) {
+		respStatus = http.StatusInternalServerError
+		respPayload = `{"code":"500","reason":"internal","message":"boom"}`
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "err-id",
+		}
+
+		_, err := c.TMFGet(ctx, req)
+		if err == nil {
+			t.Fatalf("expected error on 500")
+		}
+		var apiErr *ApiError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *ApiError, got %T: %v", err, err)
+		}
+		if apiErr.statusCode != http.StatusInternalServerError {
+			t.Errorf("statusCode = %d, want 500", apiErr.statusCode)
+		}
+	})
+
+	t.Run("empty ID returns error without calling server", func(t *testing.T) {
+		before := hits.Load()
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+		}
+		if _, err := c.TMFGet(ctx, req); err == nil {
+			t.Fatalf("expected error for empty ID")
+		}
+		if _, err := c.TMFGet(ctx, nil); err == nil {
+			t.Fatalf("expected error for nil request")
+		}
+		if got := hits.Load(); got != before {
+			t.Errorf("expected no HTTP calls for empty/nil request, got %d new hits", got-before)
+		}
+	})
+}
+
+func TestTMFClient_TMFDelete(t *testing.T) {
+	var (
+		hits        atomic.Int32
+		gotEscPath  string
+		gotQuery    url.Values
+		gotAccept   string
+		gotCT       string
+		gotAuth     string
+		respStatus  int
+		respPayload string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotEscPath = r.URL.EscapedPath()
+		gotQuery = r.URL.Query()
+		gotAccept = r.Header.Get("Accept")
+		gotCT = r.Header.Get("Content-Type")
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(respStatus)
+		if respPayload != "" {
+			_, _ = w.Write([]byte(respPayload))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(&TMFClientConfig{
+		BaseURL: types.MustParseBaseURL(srv.URL),
+		HTC: &htc.Config{
+			DisableRetries: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient unexpected error: %v", err)
+	}
+	ctx := context.Background()
+
+	for _, status := range []int{http.StatusNoContent, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			respStatus = status
+			respPayload = ""
+			req := &Request{
+				ResourceName: "productOffering",
+				APIfamily:    "productCatalogManagement",
+				ID:           "id/1?x=2",
+			}
+			if err := c.TMFDelete(ctx, req); err != nil {
+				t.Fatalf("TMFDelete unexpected error: %v", err)
+			}
+			const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/id%2F1%3Fx=2"
+			if gotEscPath != wantPath {
+				t.Errorf("EscapedPath = %q, want %q", gotEscPath, wantPath)
+			}
+			if len(gotQuery) != 0 {
+				t.Errorf("expected no query params (no ?id=), got %v", gotQuery)
+			}
+			if gotAccept != "application/json" {
+				t.Errorf("Accept = %q, want application/json", gotAccept)
+			}
+			if gotCT != "" {
+				t.Errorf("expected no Content-Type on DELETE, got %q", gotCT)
+			}
+			if gotAuth != "" {
+				t.Errorf("expected empty Authorization header, got %q", gotAuth)
+			}
+		})
+	}
+
+	t.Run("sets Bearer token when provided", func(t *testing.T) {
+		respStatus = http.StatusNoContent
+		respPayload = ""
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "1",
+		}
+		req.AuthUser.AccessToken = "del-token"
+		if err := c.TMFDelete(ctx, req); err != nil {
+			t.Fatalf("TMFDelete unexpected error: %v", err)
+		}
+		if gotAuth != "Bearer del-token" {
+			t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer del-token")
+		}
+	})
+
+	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run("error "+http.StatusText(status), func(t *testing.T) {
+			respStatus = status
+			respPayload = `{"code":"err","reason":"failed","message":"boom"}`
+			req := &Request{
+				ResourceName: "productOffering",
+				APIfamily:    "productCatalogManagement",
+				ID:           "err-id",
+			}
+			err := c.TMFDelete(ctx, req)
+			if err == nil {
+				t.Fatalf("expected error on status %d", status)
+			}
+			var apiErr *ApiError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *ApiError, got %T: %v", err, err)
+			}
+			if apiErr.StatusCode() != status {
+				t.Errorf("StatusCode() = %d, want %d", apiErr.StatusCode(), status)
+			}
+		})
+	}
+
+	t.Run("empty ID or nil request returns error without calling server", func(t *testing.T) {
+		before := hits.Load()
+		req := &Request{ResourceName: "productOffering", APIfamily: "productCatalogManagement"}
+		if err := c.TMFDelete(ctx, req); err == nil {
+			t.Fatalf("expected error for empty ID")
+		}
+		if err := c.TMFDelete(ctx, nil); err == nil {
+			t.Fatalf("expected error for nil request")
+		}
+		if got := hits.Load(); got != before {
+			t.Errorf("expected no HTTP calls for empty/nil request, got %d new hits", got-before)
+		}
+	})
+}
+
+type stubDeleteStorer struct {
+	TMFStorer
+	record      *repository.TMFRecord
+	deleteCalls int
+	deletedID   string
+}
+
+func (s *stubDeleteStorer) GetObject(_ *types.Request, _, _ string) (*repository.TMFRecord, error) {
+	return s.record, nil
+}
+
+func (s *stubDeleteStorer) DeleteObject(_ *types.Request, id, _ string) error {
+	s.deleteCalls++
+	s.deletedID = id
+	return nil
+}
+
+func TestDeleteTMFObject_RemoteErrors(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	cachedRecord := repository.NewTMFRecord(
+		"obj-1",
+		"productOffering",
+		"1.0",
+		"v4",
+		now,
+		[]byte(`{"id":"obj-1","href":"/tmf-api/productCatalogManagement/v4/productOffering/obj-1","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`),
+	)
+
+	makeSvc := func(t *testing.T, serverURL string, storer *stubDeleteStorer) *Service {
+		t.Helper()
+		client, err := NewClient(&TMFClientConfig{
+			BaseURL: types.MustParseBaseURL(serverURL),
+			HTC:     &htc.Config{DisableRetries: true},
+		})
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		return &Service{
+			proxyEnabled:                         true,
+			RemoteTMFServer:                      types.MustParseBaseURL(serverURL),
+			ServerOperatorOrganizationIdentifier: "op",
+			ServerOperatorDid:                    "did:elsi:op",
+			tmfClient:                            client,
+			storage:                              storer,
+			ruleEngine:                           &mockRuleEngine{},
+			notif:                                notifications.NewManager(notifications.NewMemoryStore(), notifications.NewHTTPDelivery(time.Second)),
+			fressness:                            time.Hour,
+			Features:                             config.Features{RetrieveLocalFirst: true},
+		}
+	}
+
+	makeReq := func() *Request {
+		r := &Request{
+			Method:       http.MethodDelete,
+			Action:       ActionDELETE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: "productOffering",
+			ID:           "obj-1",
+		}
+		r.AuthUser.IsAuthenticated = true
+		r.AuthUser.ProductDeletePower = true
+		r.AuthUser.AccessToken = "tok-1"
+		r.AuthUser.OrganizationIdentifier = "seller"
+		return r
+	}
+
+	t.Run("remote 404 evicts stale local copy and returns ApiError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"404","reason":"not found","message":"gone"}`))
+		}))
+		defer srv.Close()
+
+		storer := &stubDeleteStorer{record: cachedRecord}
+		svc := makeSvc(t, srv.URL, storer)
+
+		resp := svc.DeleteTMFObject(context.Background(), makeReq())
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("StatusCode = %d, want 404", resp.StatusCode)
+		}
+		if _, ok := resp.Body.(*ApiError); !ok {
+			t.Errorf("expected *ApiError body (not []byte), got %T", resp.Body)
+		}
+		if storer.deleteCalls != 1 || storer.deletedID != "obj-1" {
+			t.Errorf("expected local stale record eviction, got deleteCalls=%d deletedID=%q", storer.deleteCalls, storer.deletedID)
+		}
+	})
+
+	t.Run("remote 500 keeps local copy and returns ApiError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":"500","reason":"server error","message":"boom"}`))
+		}))
+		defer srv.Close()
+
+		storer := &stubDeleteStorer{record: cachedRecord}
+		svc := makeSvc(t, srv.URL, storer)
+
+		resp := svc.DeleteTMFObject(context.Background(), makeReq())
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("StatusCode = %d, want 500", resp.StatusCode)
+		}
+		if _, ok := resp.Body.(*ApiError); !ok {
+			t.Errorf("expected *ApiError body (not []byte), got %T", resp.Body)
+		}
+		if storer.deleteCalls != 0 {
+			t.Errorf("expected local record NOT deleted on 500, got deleteCalls=%d", storer.deleteCalls)
+		}
+	})
+
+	t.Run("remote 204 deletes local copy without sending ?id=", func(t *testing.T) {
+		var gotQuery url.Values
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotQuery = r.URL.Query()
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv.Close()
+
+		storer := &stubDeleteStorer{record: cachedRecord}
+		svc := makeSvc(t, srv.URL, storer)
+
+		resp := svc.DeleteTMFObject(context.Background(), makeReq())
+		if resp.StatusCode != http.StatusNoContent || resp.Body != nil {
+			t.Errorf("expected (204, nil), got (%d, %#v)", resp.StatusCode, resp.Body)
+		}
+		if gotPath != "/tmf-api/productCatalogManagement/v4/productOffering/obj-1" {
+			t.Errorf("unexpected DELETE path: %q", gotPath)
+		}
+		if len(gotQuery) != 0 {
+			t.Errorf("expected no query params on DELETE, got %v", gotQuery)
+		}
+		if storer.deleteCalls != 1 || storer.deletedID != "obj-1" {
+			t.Errorf("expected local delete of obj-1, got deleteCalls=%d deletedID=%q", storer.deleteCalls, storer.deletedID)
+		}
+	})
+}
+
+func TestRetrieveAll_ProxyDisabledDoesNotPanic(t *testing.T) {
+	svc := &Service{proxyEnabled: false}
+
+	// Must return cleanly without spawning a panicking goroutine
+	svc.ScheduleRetrieveAll()
+
+	if err := svc.RetrieveAll(context.Background(), false); err == nil {
+		t.Fatalf("expected error from RetrieveAll when proxy is disabled")
+	}
 }

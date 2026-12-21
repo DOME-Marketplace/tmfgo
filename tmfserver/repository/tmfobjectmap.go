@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	"github.com/DOME-Marketplace/tmfgo/internal/jpath"
 	"github.com/DOME-Marketplace/tmfgo/internal/jsone"
-	"github.com/DOME-Marketplace/tmfgo/types"
 	"golang.org/x/exp/slog"
 )
 
@@ -84,6 +84,80 @@ func (obj TMFObjectMap) Validate(resourceName string) ValidationResult {
 	return result
 }
 
+// ValidateRelatedPartyEntries validates that every entry in relatedParty and engagedParty
+// (when present in the object) satisfies the RelatedParty schema required properties.
+func (obj TMFObjectMap) ValidateRelatedPartyEntries(apiVersion string) error {
+	isV5 := strings.EqualFold(strings.TrimSpace(apiVersion), "v5")
+	var errs []string
+
+	for _, field := range []string{"relatedParty", "engagedParty"} {
+		raw, exists := obj[field]
+		if !exists {
+			continue
+		}
+
+		var entries []any
+		switch v := raw.(type) {
+		case []any:
+			entries = v
+		case []map[string]any:
+			entries = make([]any, len(v))
+			for i, m := range v {
+				entries[i] = m
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("/%s: must be an array", field))
+			continue
+		}
+
+		for i, entry := range entries {
+			entryMap, ok := entry.(map[string]any)
+			if !ok || entryMap == nil {
+				errs = append(errs, fmt.Sprintf("/%s/%d: must be an object", field, i))
+				continue
+			}
+
+			if isV5 {
+				if !hasNonEmptyString(entryMap, "role") {
+					errs = append(errs, fmt.Sprintf("/%s/%d: required property 'role' not found", field, i))
+				}
+				partyRaw, hasParty := entryMap["partyOrPartyRole"]
+				if !hasParty {
+					errs = append(errs, fmt.Sprintf("/%s/%d: required property 'partyOrPartyRole' not found", field, i))
+					continue
+				}
+				partyMap, ok := partyRaw.(map[string]any)
+				if !ok || partyMap == nil {
+					errs = append(errs, fmt.Sprintf("/%s/%d/partyOrPartyRole: must be an object", field, i))
+					continue
+				}
+				for _, prop := range []string{"id", "name", "@referredType"} {
+					if !hasNonEmptyString(partyMap, prop) {
+						errs = append(errs, fmt.Sprintf("/%s/%d/partyOrPartyRole: required property '%s' not found", field, i, prop))
+					}
+				}
+				continue
+			}
+
+			for _, prop := range []string{"id", "name", "role", "@referredType"} {
+				if !hasNonEmptyString(entryMap, prop) {
+					errs = append(errs, fmt.Sprintf("/%s/%d: required property '%s' not found", field, i, prop))
+				}
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return errl.Errorf("invalid RelatedParty schema: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func hasNonEmptyString(m map[string]any, key string) bool {
+	val, ok := m[key].(string)
+	return ok && strings.TrimSpace(val) != ""
+}
+
 func (obj TMFObjectMap) ValidateCreate(resourceName string) ValidationResult {
 	result := ValidationResult{
 		ObjectID:   obj.ID(),
@@ -132,7 +206,7 @@ func (obj TMFObjectMap) validateRequiredFieldsCreate(resourceName string, result
 	}
 
 	// Generate the warnings for the recommended fields
-	for _, field := range types.RecommendedFieldsForAllObjects {
+	for _, field := range config.RecommendedFieldsForAllObjects {
 		if !obj.HasField(field) {
 			result.Warnings = append(result.Warnings, ValidationWarning{
 				Field:   field,
@@ -171,7 +245,7 @@ func (obj TMFObjectMap) validateRequiredFields(resourceName string, result *Vali
 	}
 
 	// This checks the fields that are required for all objects
-	for _, field := range types.RequiredFieldsForAllObjects {
+	for _, field := range config.RequiredFieldsForAllObjects {
 		if !obj.HasField(field) {
 			result.Errors = append(result.Errors, ValidationError{
 				Field:   field,
@@ -182,7 +256,7 @@ func (obj TMFObjectMap) validateRequiredFields(resourceName string, result *Vali
 	}
 
 	// Generate the warnings for the recommended fields
-	for _, field := range types.RecommendedFieldsForAllObjects {
+	for _, field := range config.RecommendedFieldsForAllObjects {
 		if !obj.HasField(field) {
 			result.Warnings = append(result.Warnings, ValidationWarning{
 				Field:   field,
@@ -433,7 +507,7 @@ func (obj TMFObjectMap) ToMap() map[string]any {
 // Utility methods for well-known top-level attributes
 
 func (obj TMFObjectMap) IsPotentiallyPublic() bool {
-	resourceDefinition := types.GetResourceDefinition(obj.Type())
+	resourceDefinition := config.ResourceDefinition(obj.Type())
 	if resourceDefinition == nil {
 		return false
 	}
@@ -552,7 +626,7 @@ const schemaRelatedParty = "https://raw.githubusercontent.com/DOME-Marketplace/t
 const schemaLastUpdate = "https://raw.githubusercontent.com/DOME-Marketplace/tmf-api/refs/heads/main/DOME/TrackedEntity.schema.json"
 
 // SetDefaultSchemaLocation sets the object schemaLocation to its default schema location for the given action
-func (obj TMFObjectMap) SetDefaultSchemaLocation(action *types.Action) {
+func (obj TMFObjectMap) SetDefaultSchemaLocation(action *config.Action) {
 
 	needsLastUpdate := !action.HasField("lastUpdate")
 	needsRelatedParty := !action.HasField("relatedParty")
@@ -968,13 +1042,13 @@ func (obj TMFObjectMap) RequiresSellerInfo(resourceName string) bool {
 		objType = obj.Type()
 	}
 	objType = strings.ToLower(objType)
-	return !slices.Contains(types.DoNotRequireRelatedParties, objType)
+	return !slices.Contains(config.DoNotRequireRelatedParties, objType)
 }
 
 func (obj TMFObjectMap) RequiresBuyerInfo() bool {
 	objType := obj.Type()
 	objType = strings.ToLower(objType)
-	return !slices.Contains(types.DoNotRequireBuyerInfo, objType)
+	return !slices.Contains(config.DoNotRequireBuyerInfo, objType)
 }
 
 // GetSellerInfo finds the Seller and SellerOperator identifiers in the relatedParty array of the object,

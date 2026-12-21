@@ -4,9 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
-	"github.com/DOME-Marketplace/tmfgo/types"
 )
 
 // ListTMFObjects retrieves all TMF objects of a given type.
@@ -16,8 +17,8 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 	}
 
 	// Make sure the resource is supported
-	res := types.GetResourceDefinition(req.ResourceName)
-	if res == nil {
+	resDef := config.ResourceDefinition(req.ResourceName)
+	if resDef == nil {
 		return ErrorResponsef(http.StatusBadRequest, "resource type %s not supported", req.ResourceName)
 	}
 
@@ -27,13 +28,15 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 
 	// If the user is not authenticated, and the resource is public,add the "lifecycleStatus=Launched" filter
 	if !req.AuthUser.IsAuthenticated {
-		if !res.Public {
+		if !resDef.Public {
 			// Reject unauthenticated request to non-public objects
 			return ErrorResponsef(http.StatusUnauthorized, "unauthenticated request to non-public resource %s", req.ResourceName)
 		}
 
-		// Add the "lifecycleStatus=Launched" filter
-		if res.HasField("lifecycleStatus") {
+		// Add the "lifecycleStatus=Launched" filter for regular public resources
+		// (special public resources category and organization are always publicly readable/listable).
+		isAlwaysPublicSpecial := strings.EqualFold(req.ResourceName, config.Category) || strings.EqualFold(req.ResourceName, config.Organization)
+		if !isAlwaysPublicSpecial && resDef.HasField("lifecycleStatus") {
 			req.QueryParams.Set("lifecycleStatus", "Launched")
 		}
 	}

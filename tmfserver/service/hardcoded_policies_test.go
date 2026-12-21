@@ -26,10 +26,6 @@ const (
 	testMarketplace2 = "did:elsi:MP-MARKETPLACE-00002"
 )
 
-func init() {
-	types.ParseActionDefinitions()
-}
-
 func newTestServiceForPolicies() *Service {
 	return &Service{
 		ServerOperatorDid: testServerOperator,

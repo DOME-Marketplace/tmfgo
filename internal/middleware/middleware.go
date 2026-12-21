@@ -254,28 +254,6 @@ func ErrorTMF(w http.ResponseWriter, statusCode int, code string, reason string)
 
 }
 
-// ReplyTMF sends an HTTP response in the TMForum format
-func ReplyTMF(w http.ResponseWriter, statusCode int, data []byte, additionalHeaders map[string]string) {
-
-	h := w.Header()
-
-	h.Set("Content-Length", strconv.Itoa(len(data)))
-	h.Set("X-Powered-By", "JRM Proxy")
-
-	// There might be content type already set, but we reset it to
-	h.Set("Content-Type", "application/json; charset=utf-8")
-	h.Set("X-Content-Type-Options", "nosniff")
-
-	// TODO: set Last-Modified
-	for k, v := range additionalHeaders {
-		h.Set(k, v)
-	}
-
-	w.WriteHeader(statusCode)
-	_, _ = w.Write(data)
-
-}
-
 func RenderHTML(engine *html.Engine, w http.ResponseWriter, templateName string, data map[string]any, layout ...string) int {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	ResponseSecurityHeaders(w)

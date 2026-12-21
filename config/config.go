@@ -40,19 +40,19 @@ type Config struct {
 	ServerEmailAddress                   string `json:"serverEmailAddress,omitempty" yaml:"serverEmailAddress,omitempty"`
 
 	// VerifierServer is the URL of the verifier server, which is used to verify the access tokens.
-	VerifierServer string `json:"verifierServer,omitempty" yaml:"verifierServer,omitempty"`
+	VerifierServer types.BaseURL `json:"verifierServer,omitempty" yaml:"verifierServer,omitempty"`
 
 	// Dbname is the name of the database file where the local TMForum data is stored
 	// It is used to store the data in a local SQLite database, the best SQL database for this purpose.
 	Dbname string `json:"dbname,omitempty" yaml:"dbname,omitempty"`
 
 	// The power required by a caller to be considered LEAR
-	LEARPower types.OnePower `json:"learPower,omitempty" yaml:"learPower,omitempty"`
+	LEARPower types.OnePower `json:"learPower" yaml:"learPower,omitempty"`
 
 	// The powers required by a caller to be able to create, update and delete a product
-	ProductCreatePower types.OnePower `json:"productCreatePower,omitempty" yaml:"productCreatePower,omitempty"`
-	ProductUpdatePower types.OnePower `json:"productUpdatePower,omitempty" yaml:"productUpdatePower,omitempty"`
-	ProductDeletePower types.OnePower `json:"productDeletePower,omitempty" yaml:"productDeletePower,omitempty"`
+	ProductCreatePower types.OnePower `json:"productCreatePower" yaml:"productCreatePower,omitempty"`
+	ProductUpdatePower types.OnePower `json:"productUpdatePower" yaml:"productUpdatePower,omitempty"`
+	ProductDeletePower types.OnePower `json:"productDeletePower" yaml:"productDeletePower,omitempty"`
 
 	// PolicyFileName is the name of the file where the user-defined policies are stored.
 	// It can specify a local file or a remote URL.
@@ -78,7 +78,7 @@ type Config struct {
 	ProxyEnabled bool `json:"proxyEnabled,omitempty" yaml:"proxyEnabled,omitempty"`
 
 	// The domain of the remote TMForum API server when we act as proxy
-	RemoteTMFServer string `json:"remoteTMFServer,omitempty" yaml:"remoteTMFServer,omitempty"`
+	RemoteTMFServer types.BaseURL `json:"remoteTMFServer,omitempty" yaml:"remoteTMFServer,omitempty"`
 
 	// Enable synchronization with the remote server in background
 	BackgroudSync bool `json:"backgroudSync,omitempty" yaml:"backgroudSync,omitempty"`
@@ -105,6 +105,9 @@ type Features struct {
 	// If true, the server will try to retrieve the object from the local cache first, and then from the remote server.
 	// If false, the server will try to retrieve the object from the remote server first, and then from the local cache.
 	RetrieveLocalFirst bool `json:"retrieveLocalFirst,omitempty" yaml:"retrieveLocalFirst,omitempty"`
+
+	// InsideKubeCluster indicates if the server is running inside a Kubernetes cluster, to apply proper routing rules.
+	InsideKubeCluster bool `json:"insideKubeCluster,omitempty" yaml:"insideKubeCluster,omitempty"`
 }
 
 func readConfigFile(filename string) (*Config, error) {
@@ -147,28 +150,35 @@ func LoadConfig(
 	environment := Environment(envir)
 
 	if len(envir) > 0 {
-		// Choose the profile from the environment passed
+		// Choose the profile from the environment passed (copy so env overrides do not mutate globals)
 		switch environment {
 		case DOME_PRO:
-			conf = domeproConfig
+			cp := *domeproConfig
+			conf = &cp
 			slog.Info("Using the DOME PRO environment")
 		case DOME_PRE:
-			conf = domepreConfig
+			cp := *domepreConfig
+			conf = &cp
 			slog.Info("Using the DOME PRE environment")
 		case DOME_DEV:
-			conf = domedevConfig
+			cp := *domedevConfig
+			conf = &cp
 			slog.Info("Using the DOME SBX environment")
 		case LOCAL:
-			conf = lclConfig
+			cp := *lclConfig
+			conf = &cp
 			slog.Info("Using the LOCAL environment")
 		case ISBE_PRE:
-			conf = isbepreConfig
+			cp := *isbepreConfig
+			conf = &cp
 			slog.Info("Using the ISBE PRE environment")
 		case ISBE_DEV:
-			conf = isbedevConfig
+			cp := *isbedevConfig
+			conf = &cp
 			slog.Info("Using the ISBE DEV environment")
 		case ISBE_PRO:
-			conf = isbeproConfig
+			cp := *isbeproConfig
+			conf = &cp
 			slog.Info("Using the ISBE PRO environment")
 		default:
 			return nil, errl.Errorf("unknown environment: %s", envir)
@@ -191,6 +201,7 @@ func LoadConfig(
 	if proxyEnabled == "" {
 		proxyEnabled = os.Getenv("ISBETMF_PROXY_ENABLED")
 	}
+	proxyEnabled = strings.ToLower(proxyEnabled)
 	switch proxyEnabled {
 	case "true":
 		conf.ProxyEnabled = true
@@ -199,9 +210,8 @@ func LoadConfig(
 	}
 	slog.Info("Proxy", slog.Bool("enabled", conf.ProxyEnabled))
 
-	// Adjust the config according to the proxy status
+	// If there is no proxy, we need to generate the IDs on create
 	if !conf.ProxyEnabled {
-		// If there is no proxy, we need to generate the IDs on create
 		conf.Features.GenerateIDOnCreate = true
 	}
 
@@ -210,10 +220,28 @@ func LoadConfig(
 		remoteTMFServer = os.Getenv("ISBETMF_REMOTE_SERVER")
 	}
 	if remoteTMFServer != "" {
-		conf.RemoteTMFServer = remoteTMFServer
+		parsed, err := types.ParseBaseURL(remoteTMFServer)
+		if err != nil {
+			return nil, errl.Errorf("invalid remote TMF server URL: %w", err)
+		}
+		conf.RemoteTMFServer = parsed
 	}
 	if conf.ProxyEnabled {
-		slog.Info("RemoteTMFServer", slog.String("url", conf.RemoteTMFServer))
+		if conf.Features.InsideKubeCluster {
+			slog.Info("RemoteTMFServer", slog.String("mode", "internal Kubernetes cluster"))
+		} else {
+			// It is an error to supply an empty remote server URL
+			if conf.RemoteTMFServer.IsZero() {
+				return nil, errl.Errorf("remote TMF server URL is empty")
+			}
+
+			// Make sure it uses https
+			if !conf.RemoteTMFServer.IsHTTPS() {
+				return nil, errl.Errorf("remote TMF server URL must start with https://")
+			}
+
+			slog.Info("RemoteTMFServer", slog.String("url", conf.RemoteTMFServer.String()))
+		}
 	}
 
 	verifierServer := os.Getenv("TMF_VERIFIER")
@@ -221,9 +249,13 @@ func LoadConfig(
 		verifierServer = os.Getenv("ISBETMF_VERIFIER")
 	}
 	if verifierServer != "" {
-		conf.VerifierServer = verifierServer
+		parsed, err := types.ParseBaseURL(verifierServer)
+		if err != nil {
+			return nil, errl.Errorf("invalid verifier server URL: %w", err)
+		}
+		conf.VerifierServer = parsed
 	}
-	slog.Info("Verifier", slog.String("url", conf.VerifierServer))
+	slog.Info("Verifier", slog.String("url", conf.VerifierServer.String()))
 
 	// Get the admin token from the environment variable ISBETMF_ADMIN_TOKEN
 	adminToken := os.Getenv("TMF_ADMIN_TOKEN")

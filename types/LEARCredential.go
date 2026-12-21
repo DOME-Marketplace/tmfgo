@@ -163,7 +163,7 @@ type LEARCredentialEmployeeJWTClaims struct {
 	jwt.RegisteredClaims
 }
 
-func LEARCredentialFromMap(s map[string]any) (*LEARCredentialEmployee, error) {
+func LEARCredentialEmployeeFromMap(s map[string]any) (*LEARCredentialEmployee, error) {
 
 	// Marshall to a byte array
 	out, err := json.Marshal(s)
@@ -178,6 +178,14 @@ func LEARCredentialFromMap(s map[string]any) (*LEARCredentialEmployee, error) {
 		return nil, errl.Errorf("error unmarshalling credential: %w", err)
 	}
 
+	// Check that the type of credential is not a machine credential.
+	// TODO: verify that the credential is an employee credential type
+	credType := lc.TypeCredential
+	for _, j := range credType {
+		if strings.HasPrefix(j, "learcredential.machine") {
+			return nil, errl.Errorf("credential type is machine credential")
+		}
+	}
 	return lc, nil
 
 }

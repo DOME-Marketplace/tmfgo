@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
 )
@@ -241,24 +240,6 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 					responseObjects = append(responseObjects, receivedObject)
 				}
 
-				// // Delete the offending object if we are not in production
-				// if svc.environment != config.DOME_PRO {
-				// 	pathPrefix, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-				// 	if err != nil {
-				// 		slog.Error("failed to get path prefix", "error", err, "resourceName", req.ResourceName)
-				// 		continue
-				// 	}
-				// 	path := fmt.Sprintf("%s/%s", pathPrefix, receivedObject.ID())
-
-				// 	resp, _, err := svc.tmfClient.Delete(ctx, path, upstreamHeaders)
-				// 	if err != nil || resp.StatusCode >= 300 {
-				// 		slog.Error("failed to delete invalid object", "error", err, "status_code", resp.StatusCode, "path", path)
-				// 		continue
-				// 	}
-
-				// 	slog.Info("Invalid object deleted", "resourceName", req.ResourceName, "id", receivedObject.ID())
-				// }
-
 				continue
 			}
 
@@ -449,39 +430,12 @@ func (svc *Service) getLocalOrRemoteObject(ctx context.Context, req *Request) (*
 func (svc *Service) getRemoteObject(ctx context.Context, req *Request) (*repo.TMFRecord, error) {
 	slog.Debug("retrieving object from remote", slog.String("id", req.ID))
 
-	// Send the access token
-	headers := map[string]string{
-		"Authorization": "Bearer " + req.AuthUser.AccessToken,
-	}
-
-	// Build the path for the request according to TMForum specs
-	pathPrefix, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-	if err != nil {
-		return nil, errl.Errorf("failed to get path prefix: %w", err)
-	}
-
-	path := fmt.Sprintf("%s/%s", pathPrefix, req.ID)
-
-	// Send the request to the remote with our HTTP Client
-	resp, body, err := svc.tmfClient.Get(ctx, path, headers)
+	receivedObjectMap, err := svc.tmfClient.TMFGet(ctx, req)
 	if err != nil {
 		return nil, errl.Errorf("failed to proxy request: %w", err)
 	}
-
-	// Not found is not an error at this level, but the caller must check for a nil object
-	if resp.StatusCode == 404 {
+	if receivedObjectMap == nil {
 		return nil, nil
-	}
-
-	// TODO: handle caching replies, with status codes in the 3xx range
-	if resp.StatusCode >= 300 {
-		return nil, errl.Errorf("remote server returned error: %s", string(body))
-	}
-
-	// Build the object from the reply
-	receivedObjectMap, err := repo.NewTMFObjectMapFromBytes(req.ResourceName, body)
-	if err != nil {
-		return nil, errl.Errorf("failed to bind request body: %w", err)
 	}
 
 	// Prepare the object for the database

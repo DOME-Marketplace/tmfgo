@@ -9,6 +9,7 @@ import (
 
 	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/tmfserver/service"
+	"github.com/DOME-Marketplace/tmfgo/types"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -16,7 +17,7 @@ func createTestAdminApp(adminToken string) (*fiber.App, *AdminHandler) {
 	app := fiber.New()
 	cnf := &config.Config{
 		AdminToken:     adminToken,
-		VerifierServer: "https://verifier.dome-marketplace-sbx.org",
+		VerifierServer: types.MustParseBaseURL("https://verifier.dome-marketplace-sbx.org"),
 	}
 	s, _ := service.NewTMFService(cnf, nil, nil)
 	adminHandler := NewAdminHandler(app, s)

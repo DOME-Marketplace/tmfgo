@@ -1,12 +1,9 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -17,101 +14,109 @@ import (
 	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	"github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
+	"github.com/DOME-Marketplace/tmfgo/types"
+	"github.com/hesusruiz/utils/htc"
 )
 
-// TMFClientConfig holds the configuration for the tmfclient service
+// TMFClientConfig holds the configuration for the TMFClient service.
 type TMFClientConfig struct {
-	// BaseURL of the remote TMForum server
-	BaseURL string `json:"base_url" yaml:"base_url"`
+	// BaseURL of the remote TMForum server.
+	BaseURL types.BaseURL `json:"base_url" yaml:"base_url"`
 
-	// Timeout in seconds for HTTP requests
+	// Timeout in seconds for a single HTTP attempt.
 	Timeout int `json:"timeout" yaml:"timeout"`
 
-	// Default page size for requests to the remote server
+	// Default page size for requests to the remote server.
 	PageSize int `json:"page_size" yaml:"page_size"`
 
-	// If we are running in internal mode we do not use the BaseURL
+	// If we are running in internal mode we do not use the BaseURL.
 	InternalMode bool `json:"internal_mode" yaml:"internal_mode"`
+
+	// Optional underlying htc client configuration (retries, backoff, rate limiting, max body size).
+	HTC *htc.Config `json:"-" yaml:"-"`
 }
 
-// TMFClient is a client for the TMForum API.
+// TMFClient is a client for the TMForum API backed by htc.
 type TMFClient struct {
 	config *TMFClientConfig
-	client *http.Client
+	htc    *htc.Client
 }
 
-// NewClient creates a new client.
-func NewClient(config *TMFClientConfig) *TMFClient {
-	if config.Timeout == 0 {
-		config.Timeout = 10
+// NewClient creates a new TMFClient with retry, backoff, and body-size protection via htc.
+func NewClient(cfg *TMFClientConfig) (*TMFClient, error) {
+	var cfgCopy TMFClientConfig
+	if cfg != nil {
+		cfgCopy = *cfg
 	}
-	if config.PageSize == 0 {
-		config.PageSize = 100
+	if cfgCopy.Timeout <= 0 {
+		cfgCopy.Timeout = 10
 	}
+	if cfgCopy.PageSize <= 0 {
+		cfgCopy.PageSize = 100
+	}
+
+	var htcCfg htc.Config
+	if cfgCopy.HTC != nil {
+		htcCfg = *cfgCopy.HTC
+	}
+	if htcCfg.Timeout <= 0 {
+		htcCfg.Timeout = time.Duration(cfgCopy.Timeout) * time.Second
+	}
+
+	htcClient, err := htc.New("", &htcCfg)
+	if err != nil {
+		return nil, errl.Errorf("failed to initialize htc client: %w", err)
+	}
+
 	return &TMFClient{
-		config: config,
-		client: &http.Client{
-			Timeout: time.Duration(config.Timeout) * time.Second,
-		},
-	}
+		config: &cfgCopy,
+		htc:    htcClient,
+	}, nil
 }
 
 func (c *TMFClient) PageSize() int {
 	return c.config.PageSize
 }
 
-func (c *TMFClient) TMFPost(ctx context.Context, req *Request, objMap repository.TMFObjectMap) (repository.TMFObjectMap, error) {
-
-	requestBody, err := json.Marshal(objMap)
-	if err != nil {
-		return nil, errl.Errorf("failed to marshall object: %w", err)
-	}
-
-	path, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-	if err != nil {
-		return nil, errl.Errorf("failed to get path prefix: %w", err)
-	}
-
+func authHeaders(req *Request) map[string]string {
 	headers := map[string]string{
-		"Authorization": "Bearer " + req.AuthUser.AccessToken,
-		"Content-Type":  "application/json",
+		"Content-Type": "application/json",
 	}
-
-	resp, responseBody, err := c.Post(ctx, path, requestBody, headers)
-	if err != nil {
-		return nil, errl.Errorf("remote server returned error: %w", err)
+	if req.AuthUser.AccessToken != "" {
+		headers["Authorization"] = "Bearer " + req.AuthUser.AccessToken
 	}
+	return headers
+}
 
-	if resp.StatusCode != http.StatusCreated {
-		responseString := string(responseBody)
-		slog.Error("unexpected status code from remote server",
-			slog.Int("status_code", resp.StatusCode),
-			slog.String("response_body", responseString),
-			slog.String("path", path))
-
-		reqBodyJSON, _ := json.MarshalIndent(objMap, "", "  ")
-		slog.Error(string(reqBodyJSON))
-
-		// Unmarshall response as APIError
-		apiError := &ApiError{}
-		if jsonErr := json.Unmarshal(responseBody, apiError); jsonErr != nil {
-			_, code, reason := getHTTPStatusInfo(resp.StatusCode)
-			return nil, NewApiError(resp.StatusCode, code, reason, string(responseBody), resp.Status, "")
-		}
-
-		apiError.statusCode = resp.StatusCode
-		return nil, apiError
-
+func readHeaders(req *Request) map[string]string {
+	headers := map[string]string{
+		"Accept": "application/json",
 	}
+	if req.AuthUser.AccessToken != "" {
+		headers["Authorization"] = "Bearer " + req.AuthUser.AccessToken
+	}
+	return headers
+}
 
-	obj, err := repository.NewTMFObjectMapFromBytes(req.ResourceName, responseBody)
+func parseRemoteAPIError(resp *htc.Response) error {
+	apiError := &ApiError{}
+	if jsonErr := json.Unmarshal(resp.Body, apiError); jsonErr != nil {
+		_, code, reason := getHTTPStatusInfo(resp.StatusCode)
+		return NewApiError(resp.StatusCode, code, reason, resp.String(), resp.Status, "")
+	}
+	apiError.statusCode = resp.StatusCode
+	return apiError
+}
+
+func bindAndValidateTMFObject(resourceName string, body []byte) (repository.TMFObjectMap, error) {
+	obj, err := repository.NewTMFObjectMapFromBytes(resourceName, body)
 	if err != nil {
 		return nil, errl.Errorf("failed to bind request body: %w", err)
 	}
 
-	validation := obj.Validate(req.ResourceName)
+	validation := obj.Validate(resourceName)
 	if len(validation.Errors) > 0 {
-		var errs []error
+		errs := make([]error, 0, len(validation.Errors))
 		for _, vErr := range validation.Errors {
 			errs = append(errs, errl.Errorf("validation error on field '%s': %s (code: %s)", vErr.Field, vErr.Message, vErr.Code))
 		}
@@ -119,139 +124,136 @@ func (c *TMFClient) TMFPost(ctx context.Context, req *Request, objMap repository
 	}
 
 	return obj, nil
+}
 
+func (c *TMFClient) tmfWriteObject(
+	ctx context.Context,
+	method string,
+	req *Request,
+	payload repository.TMFObjectMap,
+	includeID bool,
+	isExpectedStatus func(int) bool,
+) (repository.TMFObjectMap, error) {
+	upstream, err := config.UpstreamURL(c.config.InternalMode, req.ResourceName, req.APIfamily, c.config.BaseURL)
+	if err != nil {
+		return nil, errl.Errorf("failed to get target url: %w", err)
+	}
+
+	var target types.RequestURL
+	if includeID {
+		target = upstream.JoinSegment(req.ID).RequestURL()
+	} else {
+		target = upstream.RequestURL()
+	}
+
+	resp, err := c.do(ctx, method, target, payload, authHeaders(req))
+	if err != nil {
+		return nil, errl.Errorf("remote server returned error: %w", err)
+	}
+
+	if !isExpectedStatus(resp.StatusCode) {
+		slog.Error("unexpected status code from remote server",
+			slog.Int("status_code", resp.StatusCode),
+			slog.String("response_body", resp.String()),
+			slog.String("path", target.String()))
+
+		if reqBodyJSON, err := json.MarshalIndent(payload, "", "  "); err == nil {
+			slog.Error(string(reqBodyJSON))
+		}
+
+		return nil, parseRemoteAPIError(resp)
+	}
+
+	return bindAndValidateTMFObject(req.ResourceName, resp.Body)
+}
+
+// TMFGet retrieves a single TMF object from the remote server.
+// It returns (nil, nil) if the remote server responds with 404 Not Found.
+// It intentionally does not validate the returned object, since upstream records may omit fields like lastUpdate.
+func (c *TMFClient) TMFGet(ctx context.Context, req *Request) (repository.TMFObjectMap, error) {
+	if req == nil || req.ID == "" {
+		return nil, errl.Errorf("request ID is required for TMFGet")
+	}
+
+	upstream, err := config.UpstreamURL(c.config.InternalMode, req.ResourceName, req.APIfamily, c.config.BaseURL)
+	if err != nil {
+		return nil, errl.Errorf("failed to get target url: %w", err)
+	}
+	target := upstream.JoinSegment(req.ID).RequestURL()
+
+	resp, err := c.Get(ctx, target, readHeaders(req))
+	if err != nil {
+		return nil, errl.Errorf("remote server returned error: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+
+	if !resp.IsSuccess() {
+		slog.Error("unexpected status code from remote server",
+			slog.Int("status_code", resp.StatusCode),
+			slog.String("response_body", resp.String()),
+			slog.String("path", target.String()))
+		return nil, parseRemoteAPIError(resp)
+	}
+
+	obj, err := repository.NewTMFObjectMapFromBytes(req.ResourceName, resp.Body)
+	if err != nil {
+		return nil, errl.Errorf("failed to bind response body: %w", err)
+	}
+
+	return obj, nil
+}
+
+func (c *TMFClient) TMFPost(ctx context.Context, req *Request, objMap repository.TMFObjectMap) (repository.TMFObjectMap, error) {
+	return c.tmfWriteObject(ctx, http.MethodPost, req, objMap, false, func(status int) bool {
+		return status == http.StatusCreated
+	})
 }
 
 // TMFPut is used to forward PUT requests to the remote server.
 // req is the incoming request and objMap is the object to be sent to the remote server.
 func (c *TMFClient) TMFPut(ctx context.Context, req *Request, objMap repository.TMFObjectMap) (repository.TMFObjectMap, error) {
-
-	requestBody, err := json.Marshal(objMap)
-	if err != nil {
-		return nil, errl.Errorf("failed to marshall object: %w", err)
-	}
-
-	path, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-	if err != nil {
-		return nil, errl.Errorf("failed to get path prefix: %w", err)
-	}
-
-	headers := map[string]string{
-		"Authorization": "Bearer " + req.AuthUser.AccessToken,
-		"Content-Type":  "application/json",
-	}
-
-	resp, responseBody, err := c.Put(ctx, path, requestBody, headers)
-	if err != nil {
-		return nil, errl.Errorf("remote server returned error: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		responseString := string(responseBody)
-		slog.Error("unexpected status code from remote server",
-			slog.Int("status_code", resp.StatusCode),
-			slog.String("response_body", responseString),
-			slog.String("path", path))
-
-		reqBodyJSON, _ := json.MarshalIndent(objMap, "", "  ")
-		slog.Error(string(reqBodyJSON))
-
-		// Unmarshall response as APIError
-		apiError := &ApiError{}
-		if jsonErr := json.Unmarshal(responseBody, apiError); jsonErr != nil {
-			_, code, reason := getHTTPStatusInfo(resp.StatusCode)
-			return nil, NewApiError(resp.StatusCode, code, reason, string(responseBody), resp.Status, "")
-		}
-
-		apiError.statusCode = resp.StatusCode
-		return nil, apiError
-	}
-
-	obj, err := repository.NewTMFObjectMapFromBytes(req.ResourceName, responseBody)
-	if err != nil {
-		return nil, errl.Errorf("failed to bind request body: %w", err)
-	}
-
-	validation := obj.Validate(req.ResourceName)
-	if len(validation.Errors) > 0 {
-		var errs []error
-		for _, vErr := range validation.Errors {
-			errs = append(errs, errl.Errorf("validation error on field '%s': %s (code: %s)", vErr.Field, vErr.Message, vErr.Code))
-		}
-		return nil, errors.Join(errs...)
-	}
-
-	return obj, nil
-
+	return c.tmfWriteObject(ctx, http.MethodPut, req, objMap, true, func(status int) bool {
+		return status == http.StatusOK || status == http.StatusCreated
+	})
 }
 
 // TMFPatch is used to forward PATCH requests to the remote server.
 // req is the incoming request and patchMap is the object to be sent to the remote server.
 func (c *TMFClient) TMFPatch(ctx context.Context, req *Request, patchMap repository.TMFObjectMap) (repository.TMFObjectMap, error) {
+	return c.tmfWriteObject(ctx, http.MethodPatch, req, patchMap, true, func(status int) bool {
+		return status >= http.StatusOK && status < http.StatusMultipleChoices
+	})
+}
 
-	requestBody, err := json.Marshal(patchMap)
+// TMFDelete deletes a single TMF object from the remote server.
+func (c *TMFClient) TMFDelete(ctx context.Context, req *Request) error {
+	if req == nil || req.ID == "" {
+		return errl.Errorf("request ID is required for TMFDelete")
+	}
+
+	upstream, err := config.UpstreamURL(c.config.InternalMode, req.ResourceName, req.APIfamily, c.config.BaseURL)
 	if err != nil {
-		return nil, errl.Errorf("failed to marshall object: %w", err)
+		return errl.Errorf("failed to get target url: %w", err)
 	}
+	target := upstream.JoinSegment(req.ID).RequestURL()
 
-	// Get the resource path to the remote server
-	// TODO: add support for requests internal to the DOME server, which go to the kubernetes pods
-	pathPrefix, err := config.ExternalUpstreamTMFPath(req.ResourceName)
+	resp, err := c.Delete(ctx, target, readHeaders(req))
 	if err != nil {
-		return nil, errl.Errorf("failed to get path prefix: %w", err)
+		return errl.Errorf("remote server returned error: %w", err)
 	}
 
-	path := fmt.Sprintf("%s/%s", pathPrefix, req.ID)
-
-	headers := map[string]string{
-		"Authorization": "Bearer " + req.AuthUser.AccessToken,
-		"Content-Type":  "application/json",
-	}
-
-	resp, responseBody, err := c.Patch(ctx, path, requestBody, headers)
-	if err != nil {
-		return nil, errl.Errorf("remote server returned error: %w", err)
-	}
-
-	if resp.StatusCode >= 300 {
-		responseString := string(responseBody)
+	if !resp.IsSuccess() {
 		slog.Error("unexpected status code from remote server",
 			slog.Int("status_code", resp.StatusCode),
-			slog.String("response_body", responseString),
-			slog.String("path", path))
-
-		reqBodyJSON, _ := json.MarshalIndent(patchMap, "", "  ")
-		slog.Error(string(reqBodyJSON))
-
-		// Unmarshall response as APIError
-		apiError := &ApiError{}
-		if jsonErr := json.Unmarshal(responseBody, apiError); jsonErr != nil {
-			_, code, reason := getHTTPStatusInfo(resp.StatusCode)
-			return nil, NewApiError(resp.StatusCode, code, reason, string(responseBody), resp.Status, "")
-		}
-
-		apiError.statusCode = resp.StatusCode
-		return nil, apiError
+			slog.String("response_body", resp.String()),
+			slog.String("path", target.String()))
+		return parseRemoteAPIError(resp)
 	}
 
-	// Build an object from the reply
-	obj, err := repository.NewTMFObjectMapFromBytes(req.ResourceName, responseBody)
-	if err != nil {
-		return nil, errl.Errorf("failed to bind request body: %w", err)
-	}
-
-	// And validate the object
-	validation := obj.Validate(req.ResourceName)
-	if len(validation.Errors) > 0 {
-		var errs []error
-		for _, vErr := range validation.Errors {
-			errs = append(errs, errl.Errorf("validation error on field '%s': %s (code: %s)", vErr.Field, vErr.Message, vErr.Code))
-		}
-		return nil, errors.Join(errs...)
-	}
-
-	return obj, nil
-
+	return nil
 }
 
 // processObject is a function provided by the caller of GetAllObjectsOfType which processes an object of a specific type.
@@ -272,47 +274,44 @@ func (c *TMFClient) TMFGetList(
 	processObject processObject,
 	healthRequest bool,
 ) ([]repository.TMFObjectMap, int, error) {
-
 	remoteTotalObjects := -1
 
-	// Build the parameters to send to the remote server
-	baseParams := queryParams.Encode()
+	// Check that the resource is a valid one
+	rd := config.ResourceDefinition(resourceName)
+	if rd == nil {
+		return nil, 0, errl.Errorf("unknown resource type: %s", resourceName)
+	}
 
-	// Build the base path including parameters for the request to the remote server
-	// The path is terminated with '&' or '?' because we will add the paging parameters later
-	basePath, err := config.ExternalUpstreamTMFPath(resourceName)
+	upstream, err := config.UpstreamURL(c.config.InternalMode, resourceName, rd.ApiFamily, c.config.BaseURL)
 	if err != nil {
-		return nil, 0, errl.Errorf("failed to get path prefix: %w", err)
-	}
-	if baseParams != "" {
-		basePath += "?" + baseParams + "&"
-	} else {
-		basePath += "?"
+		return nil, 0, errl.Errorf("failed to get target url: %w", err)
 	}
 
-	// Build the full path and ask the server for the specified page of objects
-	path := basePath + "limit=" + strconv.Itoa(pageSize) + "&offset=" + strconv.Itoa(pageOffset)
+	// Add the limit and offset to the query parameters without mutating the caller's map
+	target := upstream.WithQuery(queryParams).
+		SetQuery("limit", strconv.Itoa(pageSize)).
+		SetQuery("offset", strconv.Itoa(pageOffset))
 
 	if !healthRequest {
-		slog.Debug("sending request to remote", "path", path)
+		slog.Debug("sending request to remote", "path", target.String())
 	}
 
-	resp, body, err := c.Get(ctx, path, headers)
+	resp, err := c.Get(ctx, target, headers)
 	if err != nil {
 		return nil, 0, errl.Errorf("remote server returned error: %w", err)
 	}
 
 	// Check the content type of the response and return an error if it is not JSON
-	if !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
-		return nil, 0, errl.Errorf("remote server returned non-JSON content type: %s", resp.Header.Get("Content-Type"))
+	if !strings.Contains(resp.Headers.Get("Content-Type"), "application/json") {
+		return nil, 0, errl.Errorf("remote server returned non-JSON content type: %s", resp.Headers.Get("Content-Type"))
 	}
 
 	if resp.StatusCode >= 300 {
-		slog.Error("unexpected status code from remote server", slog.Int("status_code", resp.StatusCode), slog.String("response_body", string(body)), slog.String("path", path))
+		slog.Error("unexpected status code from remote server", slog.Int("status_code", resp.StatusCode), slog.String("response_body", resp.String()), slog.String("path", target.String()))
 
 		var errMsgs []string
 		var errorResponse map[string]any
-		if jsonErr := json.Unmarshal(body, &errorResponse); jsonErr == nil {
+		if jsonErr := json.Unmarshal(resp.Body, &errorResponse); jsonErr == nil {
 			if reason, ok := errorResponse["reason"].(string); ok {
 				errMsgs = append(errMsgs, reason)
 			}
@@ -325,15 +324,15 @@ func (c *TMFClient) TMFGetList(
 			return nil, 0, errl.Errorf("remote server returned status %d: %s", resp.StatusCode, strings.Join(errMsgs, ", "))
 		}
 
-		return nil, 0, errl.Errorf("remote server returned status %d: %s", resp.StatusCode, string(body))
+		return nil, 0, errl.Errorf("remote server returned status %d: %s", resp.StatusCode, resp.String())
 	}
 
 	var objects []repository.TMFObjectMap
-	if err := json.Unmarshal(body, &objects); err != nil {
+	if err := json.Unmarshal(resp.Body, &objects); err != nil {
 		return nil, 0, errl.Errorf("remote server returned invalid JSON: %w", err)
 	}
 
-	if totalHeader := resp.Header.Get("X-Total-Count"); totalHeader != "" {
+	if totalHeader := resp.Headers.Get("X-Total-Count"); totalHeader != "" {
 		if val, err := strconv.Atoi(totalHeader); err == nil {
 			remoteTotalObjects = val
 		} else {
@@ -362,77 +361,66 @@ func (c *TMFClient) TMFGetList(
 }
 
 // Get sends a GET request to the remote server.
-func (c *TMFClient) Get(ctx context.Context, path string, headers map[string]string) (*http.Response, []byte, error) {
-	return c.do(ctx, "GET", path, nil, headers)
+func (c *TMFClient) Get(ctx context.Context, target types.RequestURL, headers map[string]string) (*htc.Response, error) {
+	return c.do(ctx, http.MethodGet, target, nil, headers)
 }
 
 // Post sends a POST request to the remote server.
-func (c *TMFClient) Post(ctx context.Context, path string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
-	return c.do(ctx, "POST", path, body, headers)
+func (c *TMFClient) Post(ctx context.Context, target types.RequestURL, body any, headers map[string]string) (*htc.Response, error) {
+	return c.do(ctx, http.MethodPost, target, body, headers)
 }
 
 // Put sends a PUT request to the remote server.
-func (c *TMFClient) Put(ctx context.Context, path string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
-	return c.do(ctx, "PUT", path, body, headers)
+func (c *TMFClient) Put(ctx context.Context, target types.RequestURL, body any, headers map[string]string) (*htc.Response, error) {
+	return c.do(ctx, http.MethodPut, target, body, headers)
 }
 
 // Patch sends a PATCH request to the remote server.
-func (c *TMFClient) Patch(ctx context.Context, path string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
-	return c.do(ctx, "PATCH", path, body, headers)
+func (c *TMFClient) Patch(ctx context.Context, target types.RequestURL, body any, headers map[string]string) (*htc.Response, error) {
+	return c.do(ctx, http.MethodPatch, target, body, headers)
 }
 
 // Delete sends a DELETE request to the remote server.
-func (c *TMFClient) Delete(ctx context.Context, path string, headers map[string]string) (*http.Response, []byte, error) {
-	return c.do(ctx, "DELETE", path, nil, headers)
+func (c *TMFClient) Delete(ctx context.Context, target types.RequestURL, headers map[string]string) (*htc.Response, error) {
+	return c.do(ctx, http.MethodDelete, target, nil, headers)
 }
 
-// do sends an HTTP request to the remote server.
-// It uses the BaseURL and PathPrefix for the server from the configuration.
-func (c *TMFClient) do(ctx context.Context, method, path string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
-
-	var url string
-
-	if c.config.InternalMode {
-		// Get the URL from the config
-		origin, err := config.InternalUpstreamURL(path)
-		if err != nil {
-			return nil, nil, errl.Errorf("failed to get upstream URL for %s: %w", path, err)
-		}
-		url = fmt.Sprintf("%s%s", origin, path)
-	} else {
-		url = fmt.Sprintf("%s%s", c.config.BaseURL, path)
+// do sends an HTTP request to the remote server via htc.
+func (c *TMFClient) do(ctx context.Context, method string, target types.RequestURL, body any, headers map[string]string) (*htc.Response, error) {
+	if target.IsZero() {
+		return nil, errl.Errorf("target URL is empty")
 	}
 
-	var req *http.Request
-	var err error
-
+	r := c.htc.R(ctx)
+	if len(headers) > 0 {
+		r.Headers(headers)
+	}
 	if body != nil {
-		req, err = http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
-	} else {
-		req, err = http.NewRequestWithContext(ctx, method, url, nil)
+		r.Body(body)
+	}
+
+	var (
+		resp *htc.Response
+		err  error
+	)
+	switch method {
+	case http.MethodGet:
+		resp, err = r.Get(target.String())
+	case http.MethodPost:
+		resp, err = r.Post(target.String())
+	case http.MethodPut:
+		resp, err = r.Put(target.String())
+	case http.MethodPatch:
+		resp, err = r.Patch(target.String())
+	case http.MethodDelete:
+		resp, err = r.Delete(target.String())
+	default:
+		return nil, errl.Errorf("unsupported HTTP method %q for %s", method, target.String())
 	}
 
 	if err != nil {
-		return nil, nil, errl.Errorf("failed to create request for %s: %w", url, err)
+		return nil, errl.Errorf("error sending %s request to %s: %w", method, target.String(), err)
 	}
 
-	for key, value := range headers {
-		req.Header.Add(key, value)
-	}
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, nil, errl.Errorf("error sending %s request to %s: %w", method, url, err)
-	}
-
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, nil, errl.Errorf("failed to read response body: %w", err)
-	}
-
-	return resp, responseBody, nil
+	return resp, nil
 }

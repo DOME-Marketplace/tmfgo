@@ -44,8 +44,8 @@ var favicon []byte
 func Favicon(c *fiber.Ctx) error {
 	if c.Path() == "/favicon.ico" {
 		c.Set("Content-Type", "image/x-icon")
-		// Set no-cache headers to prevent caching issues
-		c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		// Cache the embedded favicon for 1 day
+		c.Set("Cache-Control", "public, max-age=86400")
 		return c.Send(favicon)
 	}
 	return c.Next()
@@ -66,12 +66,14 @@ func FiberRequestLogger(c *fiber.Ctx) error {
 
 	reqId := c.Locals("requestid").(string)
 
-	// Log entry, except the /health request, to keep logs clean
-	if isPathLoggable(c.Path()) {
+	mustLog := isPathLoggable(c.Path())
+
+	// Log all requests, except those in the noLoggingFor map
+	if mustLog {
 		slog.Info("=> "+c.Method()+" "+c.Path(), slog.String("request_id", reqId), slog.String("ip", c.IP()))
 	}
 
-	// Go to next middleware, measuring elapsed time
+	// Go to next handler, measuring elapsed time
 	start := time.Now()
 	err := c.Next()
 	end := time.Now()
@@ -96,7 +98,7 @@ func FiberRequestLogger(c *fiber.Ctx) error {
 	}
 
 	// Log all replies, except those in the noLoggingFor map
-	if isPathLoggable(c.Path()) {
+	if mustLog {
 		methodAndPath := fmt.Sprintf("<= %s %d %s", c.Method(), code, c.Path())
 		slog.LogAttrs(context.Background(),
 			logLevel,
@@ -107,7 +109,7 @@ func FiberRequestLogger(c *fiber.Ctx) error {
 			slog.Duration("latency", latency))
 	}
 
-	// Add a specific warning log entry if the elapsed time is bigger than 10 secs, which is symptom of a problem
+	// Add a specific warning log entry if the elapsed time is bigger than 10 secs, which is symptom of a potential problem
 	const slowThreshold = 10 * time.Second
 	if latency > slowThreshold {
 		slog.Warn("=> Slow request detected", slog.String("request_id", reqId), slog.Duration("latency", latency))

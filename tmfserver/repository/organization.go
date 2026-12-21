@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	"github.com/DOME-Marketplace/tmfgo/internal/jpath"
-	"github.com/DOME-Marketplace/tmfgo/types"
 )
 
 const eIDASAuthority = "eIDAS"
@@ -149,7 +149,7 @@ func TMFRecordFromOrganizationAndToken(user *Organization, accessToken map[strin
 	now := time.Now()
 	lastUpdate := now.Format(time.RFC3339Nano)
 
-	objectType := types.Organization
+	objectType := config.Organization
 	version := "1.0"
 
 	theIdentification := map[string]any{

@@ -2,27 +2,30 @@ package config
 
 import (
 	_ "embed"
-	"fmt"
 	"sync/atomic"
 
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
+	"github.com/DOME-Marketplace/tmfgo/types"
 	"github.com/goccy/go-yaml"
 )
 
+// UpstreamEntry represents the upstream entry for a specific API family.
+// An example entry would be:
+//
+//	url: "http://tm-forum-api-product-catalog:8080/tmf-api/productCatalogManagement/v4"
 type UpstreamEntry struct {
-	Host string `yaml:"host"`
-	Port int    `yaml:"port"`
-	Path string `yaml:"path"`
+	URL types.BaseURL `yaml:"url"`
 }
 
 type UpstreamEntries map[string]UpstreamEntry
-
-//go:embed proxy.yaml
-var internalUpstreamYAMLContent []byte
-
 type ProxyConfig struct {
 	internalUpstreamEntries UpstreamEntries
 }
+
+//go:generate go run ../cmd/tmf4 upstreams -in configmap.yaml -host tmf.dome-marketplace-sbx.org -out upstream_internal.yaml
+
+//go:embed upstream_internal.yaml
+var internalUpstreamYAMLContent []byte
 
 func (p *ProxyConfig) GetUpstreamEntries() UpstreamEntries {
 	return p.internalUpstreamEntries
@@ -54,18 +57,43 @@ func UpdateProxyConfig(newUpstreamEntries UpstreamEntries) *ProxyConfig {
 	return cfg
 }
 
-// InternalUpstreamURL returns a url of the form: http://hostname:port/path
-func InternalUpstreamURL(resourceName string) (string, error) {
+// InternalUpstreamURL for an API family returns a url of the form: http://hostname:port/tmf-api/<apiFamily>/v4
+func InternalUpstreamURL(apiFamily string) (types.BaseURL, error) {
 
 	cfg := GetProxyConfig()
 
-	// Get the entry for the resource name
-	entry, ok := cfg.internalUpstreamEntries[resourceName]
+	// Get the entry for the API family
+	entry, ok := cfg.internalUpstreamEntries[apiFamily]
 	if !ok {
-		return "", errl.Errorf("unknown resource type: %s", resourceName)
+		return types.BaseURL{}, errl.Errorf("unknown API family: %s", apiFamily)
 	}
 
-	// Build the URL, which is like: http://hostname:port/path
-	url := fmt.Sprintf("http://%s:%d%s", entry.Host, entry.Port, entry.Path)
-	return url, nil
+	return entry.URL, nil
+}
+
+// UpstreamURL for an API family and resource type returns a url with the full path to the resource
+// For internal Kubernetes pods it is of the form: http://hostname:port/tmf-api/<apiFamily>/v4/<resourceName>
+// For external access it is of the form: https://hostname/tmf-api/<apiFamily>/v4/<resourceName>
+func UpstreamURL(internal bool, resourceName string, apiFamily string, baseURL types.BaseURL) (types.BaseURL, error) {
+
+	rd := ResourceDefinition(resourceName)
+	if rd == nil {
+		return types.BaseURL{}, errl.Errorf("unknown resource type: %s", resourceName)
+	}
+
+	if internal {
+		// Get the URL of the form: http://hostname:port/tmf-api/<apiFamily>/v4
+		upstreamURL, err := InternalUpstreamURL(apiFamily)
+		if err != nil {
+			return types.BaseURL{}, errl.Errorf("failed to get internal upstream URL for %s: %w", apiFamily, err)
+		}
+		return upstreamURL.JoinPath(resourceName), nil
+	}
+
+	if baseURL.IsZero() {
+		return types.BaseURL{}, errl.Errorf("base URL is empty")
+	}
+
+	// rd.BasePath already includes the resource name (joined in ParseActionDefinitions)
+	return baseURL.JoinPath(rd.BasePath), nil
 }

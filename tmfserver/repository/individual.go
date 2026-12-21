@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	"github.com/DOME-Marketplace/tmfgo/types"
 )
 
 func TMFIndividualFromCredential(verifiableCredential map[string]any, user *Organization) (*TMFRecord, error) {
 
-	// TODO: what happens if we receive a LEARCredentialMachine?
-	lc, err := types.LEARCredentialFromMap(verifiableCredential)
+	lc, err := types.LEARCredentialEmployeeFromMap(verifiableCredential)
 	if err != nil {
 		return nil, errl.Errorf("error creating LEARCredentialEmployee struct: %w", err)
 	}
@@ -29,7 +29,7 @@ func TMFIndividualFromCredential(verifiableCredential map[string]any, user *Orga
 	// The format is "urn:ngsi-ld:individual:{organizationIdentifier}:{uuid}"
 	id := fmt.Sprintf("urn:ngsi-ld:individual:%s:%s", user.OrganizationIdentifier, userId)
 
-	objectType := types.Individual
+	objectType := config.Individual
 	version := "1.0"
 
 	// Prepare contactMedium
@@ -75,7 +75,7 @@ func TMFIndividualFromCredential(verifiableCredential map[string]any, user *Orga
 	}
 
 	indMap := map[string]any{
-		"@type":      types.Individual,
+		"@type":      config.Individual,
 		"id":         id,
 		"href":       id,
 		"version":    version,

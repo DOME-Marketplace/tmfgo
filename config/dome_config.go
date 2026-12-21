@@ -52,8 +52,8 @@ var domedevConfig = &Config{
 	},
 
 	PolicyFileName:  "auth_policies.star",
-	RemoteTMFServer: "https://tmf.dome-marketplace-sbx.org",
-	VerifierServer:  "https://verifier.dome-marketplace-sbx.org",
+	RemoteTMFServer: types.MustParseBaseURL("https://tmf.dome-marketplace-sbx.org"),
+	VerifierServer:  types.MustParseBaseURL("https://verifier.dome-marketplace-sbx.org"),
 	Dbname:          "data/tmf.dome.sbx.db",
 	ClonePeriod:     DefaultClonePeriod,
 	Features: Features{
@@ -100,8 +100,8 @@ var domepreConfig = &Config{
 	},
 
 	PolicyFileName:  "auth_policies.star",
-	RemoteTMFServer: "https://tmf.dome-marketplace-dev2.org",
-	VerifierServer:  "https://verifier.dome-marketplace-dev2.org",
+	RemoteTMFServer: types.MustParseBaseURL("https://tmf.dome-marketplace-dev2.org"),
+	VerifierServer:  types.MustParseBaseURL("https://verifier.dome-marketplace-dev2.org"),
 	Dbname:          "data/tmf.dome.dev2.db",
 	ClonePeriod:     DefaultClonePeriod,
 	Features: Features{
@@ -148,8 +148,8 @@ var domeproConfig = &Config{
 	},
 
 	PolicyFileName:  "auth_policies.star",
-	RemoteTMFServer: "https://tmf.dome-marketplace.eu",
-	VerifierServer:  "https://verifier.dome-marketplace.eu",
+	RemoteTMFServer: types.MustParseBaseURL("https://tmf.dome-marketplace.eu"),
+	VerifierServer:  types.MustParseBaseURL("https://verifier.dome-marketplace.eu"),
 	Dbname:          "data/tmf.dome.pro.db",
 	ClonePeriod:     DefaultClonePeriod,
 	Features: Features{

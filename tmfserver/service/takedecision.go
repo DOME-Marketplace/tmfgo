@@ -18,7 +18,6 @@ import (
 // Parameters:
 //   - ruleEngine: PDP engine instance for evaluating user policies
 //   - req: The request details containing auth and operation information
-//   - tokenClaims: JWT claims from the authentication token
 //   - objectMap: Map of TMF objects involved in the request
 //
 // Returns:

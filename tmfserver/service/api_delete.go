@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
-	"github.com/DOME-Marketplace/tmfgo/config"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
 )
 
@@ -29,8 +29,10 @@ func (svc *Service) DeleteTMFObject(ctx context.Context, req *Request) *Response
 	// Retrieve existing object, locally or remotely
 	existingObject, err = svc.getLocalOrRemoteObject(ctx, req)
 	if err != nil {
-		// TODO: check the return code from remote server and reply accordingly
-		return ErrorResponsef(http.StatusBadRequest, "failed to get existing object for update: %w", err)
+		if apiErr, ok := errors.AsType[*ApiError](err); ok {
+			return &Response{StatusCode: apiErr.StatusCode(), Body: apiErr}
+		}
+		return ErrorResponsef(http.StatusInternalServerError, "failed to get existing object for delete: %w", err)
 	}
 
 	// If nothing to delete, return 404
@@ -66,31 +68,23 @@ func (svc *Service) DeleteTMFObject(ctx context.Context, req *Request) *Response
 
 	// Delete the object in the remote server, if the proxy is enabled
 	if svc.proxyEnabled {
-		// Send the authentication header
-		headers := map[string]string{
-			"Authorization": "Bearer " + req.AuthUser.AccessToken,
-		}
-
-		pathPrefix, err := config.ExternalUpstreamTMFPath(req.ResourceName)
-		if err != nil {
-			return ErrorResponsef(http.StatusInternalServerError, "failed to get path prefix: %w", err)
-		}
-		path := fmt.Sprintf("%s/%s", pathPrefix, req.ID)
-
-		resp, body, err := svc.tmfClient.Delete(ctx, path, headers)
-		if err != nil {
+		if err := svc.tmfClient.TMFDelete(ctx, req); err != nil {
+			if apiErr, ok := errors.AsType[*ApiError](err); ok {
+				if apiErr.StatusCode() == http.StatusNotFound {
+					// Object was already deleted upstream; evict any stale cached copy from SQLite
+					if delErr := svc.storage.DeleteObject(req, req.ID, req.ResourceName); delErr != nil {
+						slog.Warn("failed to evict stale local object after remote 404",
+							slog.String("id", req.ID),
+							slog.String("resourceName", req.ResourceName),
+							slog.Any("error", delErr))
+					}
+				}
+				return &Response{StatusCode: apiErr.StatusCode(), Body: apiErr}
+			}
 			return ErrorResponsef(http.StatusInternalServerError, "failed to proxy request: %w", err)
 		}
 
-		if resp.StatusCode >= 300 {
-			return &Response{
-				StatusCode: resp.StatusCode,
-				Body:       body,
-			}
-		}
-
 		slog.Debug("Object deleted from remote server successfully", slog.String("id", req.ID), slog.String("resourceName", req.ResourceName))
-
 	}
 
 	// Delete the object in the local database

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"net/http"
@@ -9,10 +10,10 @@ import (
 
 	"log/slog"
 
+	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 	"github.com/DOME-Marketplace/tmfgo/internal/jsone"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
-	"github.com/DOME-Marketplace/tmfgo/types"
 	"github.com/google/uuid"
 )
 
@@ -28,7 +29,7 @@ func (svc *Service) requiresAuthentication(req *Request) *Response {
 func (svc *Service) parseRequestBodyForCreateAndReplace(req *Request) (repo.TMFObjectMap, *Response) {
 
 	// Make sure the resource is supported
-	res := types.GetResourceDefinition(req.ResourceName)
+	res := config.ResourceDefinition(req.ResourceName)
 	if res == nil {
 		return nil, ErrorResponsef(http.StatusBadRequest, "resource type %s not supported", req.ResourceName)
 	}
@@ -44,7 +45,7 @@ func (svc *Service) parseRequestBodyForCreateAndReplace(req *Request) (repo.TMFO
 func (svc *Service) parseRequestBodyForUpdate(req *Request) (repo.TMFObjectMap, *Response) {
 
 	// Make sure the resource is supported
-	res := types.GetResourceDefinition(req.ResourceName)
+	res := config.ResourceDefinition(req.ResourceName)
 	if res == nil {
 		return nil, ErrorResponsef(http.StatusBadRequest, "resource type %s not supported", req.ResourceName)
 	}
@@ -143,10 +144,10 @@ func (svc *Service) parseFieldsParam(fields []string) map[string]bool {
 // and also the ones that are mandatory in our implementation.
 // Note that we are lenient on accepting objects, in the sense that we accept objects with more fields than in the
 // TMF specification. This is OK, as it does not compromise consistency of the objects.
-func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFObjectMap) *Response {
+func (svc *Service) verifyObjectOnCreate(ctx context.Context, req *Request, incomingObjMap repo.TMFObjectMap) *Response {
 
 	// Check existence of required fields as per TM Forum specs for this action (CREATE) and this type of object
-	actionDefinition := types.GetActionDefinition(req.ResourceName, string(req.Action))
+	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
 	if actionDefinition == nil {
 		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
 	}
@@ -207,6 +208,11 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 
 	}
 
+	// Validate caller-provided relatedParty / engagedParty entries before auto-populating Seller info.
+	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
+		return ErrorResponsef(http.StatusBadRequest, "%w", err)
+	}
+
 	// Seller info is compulsory in all objects.
 	// As a convenience, we set the Seller info if the user did not specify it.
 	objSeller, objSellerOperator, _ := incomingObjMap.GetSellerInfo("v4")
@@ -217,14 +223,16 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 		}
 	}
 
-	// lastUpdate is compulsory in all objects. We do not trust the user and overwrite it with the current time.
-	incomingObjMap.SetLastUpdateNow()
+	// Verify that every nested href reference (URN or HTTP(S) URL) exists before proceeding.
+	if errorResponse := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errorResponse != nil {
+		return errorResponse
+	}
 
 	// Check if the caller is trying to set the lifecycleStatus of a ProductOffering to "Launched",
 	// and it can only be done by the admin.
 	incomingLifecycleStatus := incomingObjMap.LifecycleStatus()
 	if svc.Features.OfferingLaunchOnlyByAdmin {
-		if strings.EqualFold(req.ResourceName, types.ProductOffering) && strings.EqualFold(incomingLifecycleStatus, "Launched") {
+		if strings.EqualFold(req.ResourceName, config.ProductOffering) && strings.EqualFold(incomingLifecycleStatus, "Launched") {
 			caller := req.AuthUser
 			if !repo.SameOrganizations(caller.OrganizationIdentifier, svc.ServerOperatorDid) {
 				return ErrorResponsef(http.StatusForbidden, "offering launch is only allowed by admin")
@@ -232,6 +240,7 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 		}
 	}
 
+	// TODO: verify if this is needed
 	// If the object requires a lifecycleStatus, add it if not specified by the caller
 	if actionDefinition.HasField("lifecycleStatus") {
 		if baseStatus, ok := LifecycleStatusMandatory[req.ResourceName]; ok {
@@ -239,6 +248,11 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 				incomingObjMap.SetLifecycleStatus(baseStatus)
 			}
 		}
+	}
+
+	// Overwrite the lastUpdate and lastModified, even if the user specified them
+	if actionDefinition.HasField("lastUpdate") {
+		incomingObjMap.SetLastUpdateNow()
 	}
 
 	if actionDefinition.HasField("lastModified") {
@@ -257,6 +271,8 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 		incomingObjMap.SetDefaultSchemaLocation(actionDefinition)
 	}
 
+	// TODO: process the schemalocations to verify the fields specified in it
+
 	return nil
 }
 
@@ -264,7 +280,7 @@ func (svc *Service) verifyObjectOnCreate(req *Request, incomingObjMap repo.TMFOb
 func (svc *Service) verifyObjectOnReplace(req *Request, incomingObjMap repo.TMFObjectMap) *Response {
 
 	// Check existence of required fields as per TM Forum specs for this action (CREATE) and this type of object
-	actionDefinition := types.GetActionDefinition(req.ResourceName, string(req.Action))
+	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
 	if actionDefinition == nil {
 		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
 	}
@@ -282,6 +298,11 @@ func (svc *Service) verifyObjectOnReplace(req *Request, incomingObjMap repo.TMFO
 	incomingObjMap.SetHref(req.ID)
 
 	// TODO: verify that the id has the proper format for the given resource
+
+	// Validate caller-provided relatedParty / engagedParty entries before auto-populating Seller info.
+	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
+		return ErrorResponsef(http.StatusBadRequest, "%w", err)
+	}
 
 	// Seller info is compulsory in all objects.
 	// As a convenience, we set the Seller info if the user did not specify it.
@@ -305,7 +326,7 @@ func (svc *Service) verifyObjectOnReplace(req *Request, incomingObjMap repo.TMFO
 }
 
 // verifyObjectOnUpdate handles the validation and updates of metadata fields during an update operation.
-func (svc *Service) verifyObjectOnUpdate(req *Request, incomingObjMap repo.TMFObjectMap) *Response {
+func (svc *Service) verifyObjectOnUpdate(ctx context.Context, req *Request, incomingObjMap repo.TMFObjectMap) *Response {
 
 	// Follow Postel’s Law: be liberal in what you accept, conservative in what you send.
 	// We will not reject the update if the user specifies a field that is not allowed in the incoming object.
@@ -329,12 +350,17 @@ func (svc *Service) verifyObjectOnUpdate(req *Request, incomingObjMap repo.TMFOb
 
 	// Check if the caller is trying to set the lifecycleStatus of a ProductOffering to "Launched"
 	if svc.Features.OfferingLaunchOnlyByAdmin {
-		if strings.EqualFold(req.ResourceName, types.ProductOffering) && strings.EqualFold(incomingObjMap.LifecycleStatus(), "Launched") {
+		if strings.EqualFold(req.ResourceName, config.ProductOffering) && strings.EqualFold(incomingObjMap.LifecycleStatus(), "Launched") {
 			caller := req.AuthUser
 			if !repo.SameOrganizations(caller.OrganizationIdentifier, svc.ServerOperatorDid) {
 				return ErrorResponsef(http.StatusForbidden, "offering launch is only allowed by admin")
 			}
 		}
+	}
+
+	// Validate caller-provided relatedParty / engagedParty entries before checking/updating Seller info.
+	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
+		return ErrorResponsef(http.StatusBadRequest, "%w", err)
 	}
 
 	// TODO: review this, as the user may not be able to modify this data once created
@@ -349,7 +375,7 @@ func (svc *Service) verifyObjectOnUpdate(req *Request, incomingObjMap repo.TMFOb
 	}
 
 	// Verify the required fields depending on the type of object
-	actionDefinition := types.GetActionDefinition(req.ResourceName, string(req.Action))
+	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
 	if actionDefinition == nil {
 		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
 	}
@@ -357,6 +383,11 @@ func (svc *Service) verifyObjectOnUpdate(req *Request, incomingObjMap repo.TMFOb
 		if _, ok := incomingObjMap[requiredField]; !ok {
 			return ErrorResponsef(http.StatusBadRequest, "missing required field: %s", requiredField)
 		}
+	}
+
+	// Verify that every nested href reference (URN or HTTP(S) URL) exists before proceeding.
+	if errorResponse := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errorResponse != nil {
+		return errorResponse
 	}
 
 	if actionDefinition.HasField("lastModified") {

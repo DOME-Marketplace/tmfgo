@@ -2,6 +2,7 @@ package service
 
 import (
 	_ "embed"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -74,6 +75,9 @@ type Service struct {
 	// TMF Client for proxying requests
 	tmfClient *TMFClient
 
+	// HTTP client used to verify external HTTP(S) href references
+	httpClient *http.Client
+
 	// Fressness for local objects when proxy enabled
 	fressness time.Duration
 
@@ -91,8 +95,8 @@ type Service struct {
 
 	AdditionalTrustedparties []ServerOperatorInfo
 
-	// The domain of the remote TMForum API server when we act as proxy
-	RemoteTMFServer string
+	// The base URL of the remote TMForum API server when we act as proxy
+	RemoteTMFServer types.BaseURL
 
 	// The power required by a caller to be considered LEAR
 	LEARPower types.OnePower
@@ -108,9 +112,6 @@ type Service struct {
 
 // NewTMFService creates a new service.
 func NewTMFService(cnf *config.Config, storage TMFStorer, ruleEngine Authorizer) (*Service, error) {
-
-	// Parse the YAML definition
-	types.ParseActionDefinitions()
 
 	svc := &Service{}
 
@@ -132,20 +133,25 @@ func NewTMFService(cnf *config.Config, storage TMFStorer, ruleEngine Authorizer)
 	svc.ProductDeletePower = cnf.ProductDeletePower
 
 	// The remote TMF server when we act as a proxy to it
+	// TODO: add support for internal and external proxy
 	if cnf.ProxyEnabled {
-		cnf.RemoteTMFServer = strings.TrimRight(cnf.RemoteTMFServer, "/")
-		if cnf.RemoteTMFServer == "" {
+		if !cnf.Features.InsideKubeCluster && cnf.RemoteTMFServer.IsZero() {
 			return nil, errl.Errorf("remote TMF server not set")
 		}
 		svc.RemoteTMFServer = cnf.RemoteTMFServer
 		svc.proxyEnabled = cnf.ProxyEnabled
 
 		tmfClientConfig := &TMFClientConfig{
-			BaseURL: svc.RemoteTMFServer,
-			Timeout: 120,
+			BaseURL:      svc.RemoteTMFServer,
+			Timeout:      120,
+			InternalMode: cnf.Features.InsideKubeCluster,
 		}
 
-		svc.tmfClient = NewClient(tmfClientConfig)
+		tmfClient, err := NewClient(tmfClientConfig)
+		if err != nil {
+			return nil, errl.Errorf("failed to create TMF client: %w", err)
+		}
+		svc.tmfClient = tmfClient
 
 		svc.fressness = cnf.ClonePeriod
 		if svc.fressness == 0 {
@@ -166,6 +172,7 @@ func NewTMFService(cnf *config.Config, storage TMFStorer, ruleEngine Authorizer)
 	svc.notif = notifications.NewManager(store, deliver)
 
 	svc.SetLogLevel(3)
+	svc.httpClient = &http.Client{Timeout: 10 * time.Second}
 
 	return svc, nil
 }

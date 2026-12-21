@@ -9,10 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
+	"github.com/DOME-Marketplace/tmfgo/types"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/goccy/go-json"
 	"gitlab.com/greyxor/slogor"
@@ -45,11 +45,13 @@ type OpenIDConfig struct {
 	freshness   time.Duration
 }
 
-func NewOpenIDConfig(verifierServer string) (*OpenIDConfig, error) {
+func NewOpenIDConfig(verifierServer types.BaseURL) (*OpenIDConfig, error) {
 
-	verifierServer = strings.TrimRight(verifierServer, "/")
+	if verifierServer.IsZero() {
+		return nil, errl.Errorf("verifier server URL is empty")
+	}
 
-	verifierWellKnownURL := verifierServer + "/.well-known/openid-configuration"
+	verifierWellKnownURL := verifierServer.JoinPath(".well-known", "openid-configuration").String()
 
 	// Retrieve the configuration of the Verifier
 	res, err := http.Get(verifierWellKnownURL)

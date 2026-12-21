@@ -88,8 +88,8 @@ var LocalConfig = &config.Config{
 	},
 
 	PolicyFileName:  "auth_policies.star",
-	RemoteTMFServer: "https://tmf.dome-marketplace-sbx.org",
-	VerifierServer:  "https://verifier.dome-marketplace-sbx.org",
+	RemoteTMFServer: types.MustParseBaseURL("https://tmf.dome-marketplace-sbx.org"),
+	VerifierServer:  types.MustParseBaseURL("https://verifier.dome-marketplace-sbx.org"),
 	Dbname:          ":memory:",
 	ClonePeriod:     config.DefaultClonePeriod,
 	RestartHour:     -1,
