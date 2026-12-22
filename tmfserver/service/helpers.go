@@ -363,17 +363,6 @@ func (svc *Service) verifyObjectOnUpdate(ctx context.Context, req *Request, inco
 		return ErrorResponsef(http.StatusBadRequest, "%w", err)
 	}
 
-	// TODO: review this, as the user may not be able to modify this data once created
-	if incomingObjMap.RequiresSellerInfo(req.ResourceName) {
-		objSeller, objSellerOperator, _ := incomingObjMap.GetSellerInfo("v4")
-		if objSeller == "" || objSellerOperator == "" {
-			// Set default seller info from caller and server operator
-			if err := incomingObjMap.SetSellerInfo(svc.ServerOperatorDid, req.AuthUser.OrganizationIdentifier, "v4"); err != nil {
-				return ErrorResponsef(http.StatusInternalServerError, "failed to set default seller info: %w", err)
-			}
-		}
-	}
-
 	// Verify the required fields depending on the type of object
 	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
 	if actionDefinition == nil {

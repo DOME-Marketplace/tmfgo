@@ -106,14 +106,15 @@ type Features struct {
 
 	// RetrieveLocalFirst determines the order of retrieval of objects when acting as proxy.
 	// If true, the server will try to retrieve the object from the local cache first, and then from the remote server.
-	// If false, the server will try to retrieve the object from the remote server first, and then from the local cache.
+	// If false, the server will try to retrieve the object from the remote server.
 	RetrieveLocalFirst bool `json:"retrieveLocalFirst,omitempty" yaml:"retrieveLocalFirst,omitempty"`
 
 	// InsideKubeCluster indicates if the server is running inside a Kubernetes cluster, to apply proper routing rules.
 	InsideKubeCluster bool `json:"insideKubeCluster,omitempty" yaml:"insideKubeCluster,omitempty"`
 }
 
-func readConfigFile(filename string) (*Config, error) {
+// ReadConfigFile reads and unmarshals a Config from a YAML file.
+func ReadConfigFile(filename string) (*Config, error) {
 	var conf Config
 	b, err := os.ReadFile(filename)
 	if err != nil {
@@ -187,7 +188,7 @@ func LoadConfig(
 			return nil, errl.Errorf("unknown environment: %s", envir)
 		}
 	} else {
-		fileConf, err := readConfigFile("tmf.yaml")
+		fileConf, err := ReadConfigFile("tmf.yaml")
 		if err != nil {
 			return nil, errl.Errorf("failed to read configuration from yaml file: %w", err)
 		}

@@ -93,10 +93,10 @@ func NewDBService(dbName string, serverOperatorID string) (*DBService, error) {
 	// _journal_mode=WAL Enables Write-Ahead Logging for high concurrency (many readers, one writer).
 	dbName = "file:" + dbName + "?_journal_mode=WAL"
 
-	// _cache_size=-100000 Sets the cache size to 100000 kilobytes (100MB) instead of the default 2MB,
+	// _cache_size=-10000 Sets the cache size to 10000 kilobytes (10MB) instead of the default 2MB,
 	// which is a good balance between performance and memory usage.
 	// The negative sign indicates that the cache size is in kilobytes, not pages.
-	dbName = dbName + "&_cache_size=-100000"
+	dbName = dbName + "&_cache_size=-10000"
 
 	// _busy_timeout=5000 Sets the 5 seconds timeout that the connection will wait and retry when the database is locked,
 	// to mitigate the SQLITE_BUSY errors.
@@ -647,8 +647,8 @@ func BuildSelectFromParms(resourceName string, queryValues url.Values) (query st
 				}
 			}
 
-		case "seller", "buyer":
-			// A shortcut for DOME and ISBE, to simplify life to applications (but can be also done in a TMF-compliant way).
+		case "id", "seller", "buyer":
+			// Fields corresponding directly to fields in the SQL record, so we do not have to query inside the JSON "content" object
 			// Special processing to allow specifying multiple values in the form 'seller=id1,id2,id3'.
 			// We also support the standard HTTP query strings like 'seller=id1,id2&seller=id3'
 			vals := processValues(values)

@@ -48,10 +48,10 @@ productDeletePower:
 policyFileName: "auth_policies.star"
 
 # The domain of the remote TMForum API server when acting as proxy
-remoteTMFServer: "https://tmf.dome-marketplace-sbx.org"
+remoteTMFServer: "https://tmf.dome-marketplace-dev2.org"
 
 # VerifierServer is the URL of the verifier server used to verify access tokens
-verifierServer: "https://verifier.dome-marketplace-sbx.org"
+verifierServer: "https://verifier.dome-marketplace-dev2.org"
 
 # Database file where local TMForum data is stored (SQLite)
 dbname: "data/tmf.lcl.db"

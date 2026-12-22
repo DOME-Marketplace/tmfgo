@@ -2,34 +2,35 @@ package harness
 
 import "strings"
 
-func relatedPartyEntry(did, role string) map[string]any {
+func relatedPartyEntry(orgResourceID, did, role string) map[string]any {
 	if !strings.HasPrefix(did, "did:elsi:") {
 		did = "did:elsi:" + did
 	}
 	return map[string]any{
-		"id":            "urn:ngsi-ld:organization:" + did,
-		"href":          "urn:ngsi-ld:organization:" + did,
+		"id":            orgResourceID,
+		"href":          orgResourceID,
 		"name":          did,
 		"role":          role,
 		"@referredType": "Organization",
 	}
 }
 
-// RelatedPartySeller builds a Seller + SellerOperator relatedParty slice.
-func RelatedPartySeller(sellerOrgID, sellerOpDID string) []map[string]any {
+// RelatedPartySeller builds a Seller + SellerOperator relatedParty slice using server-assigned org IDs.
+func RelatedPartySeller(sellerResID, sellerOrgID, sellerOpResID, sellerOpDID string) []map[string]any {
 	return []map[string]any{
-		relatedPartyEntry(sellerOrgID, "Seller"),
-		relatedPartyEntry(sellerOpDID, "SellerOperator"),
+		relatedPartyEntry(sellerResID, sellerOrgID, "Seller"),
+		relatedPartyEntry(sellerOpResID, sellerOpDID, "SellerOperator"),
 	}
 }
 
-// RelatedPartySellerAndBuyer builds Seller, SellerOperator, Buyer, and BuyerOperator relatedParty entries.
-func RelatedPartySellerAndBuyer(sellerOrgID, sellerOpDID, buyerOrgID, buyerOpDID string) []map[string]any {
+// RelatedPartySellerAndBuyer builds Seller, SellerOperator, Buyer, and BuyerOperator relatedParty entries
+// using server-assigned org IDs.
+func RelatedPartySellerAndBuyer(sellerResID, sellerOrgID, sellerOpResID, sellerOpDID, buyerResID, buyerOrgID, buyerOpResID, buyerOpDID string) []map[string]any {
 	return []map[string]any{
-		relatedPartyEntry(sellerOrgID, "Seller"),
-		relatedPartyEntry(sellerOpDID, "SellerOperator"),
-		relatedPartyEntry(buyerOrgID, "Buyer"),
-		relatedPartyEntry(buyerOpDID, "BuyerOperator"),
+		relatedPartyEntry(sellerResID, sellerOrgID, "Seller"),
+		relatedPartyEntry(sellerOpResID, sellerOpDID, "SellerOperator"),
+		relatedPartyEntry(buyerResID, buyerOrgID, "Buyer"),
+		relatedPartyEntry(buyerOpResID, buyerOpDID, "BuyerOperator"),
 	}
 }
 
@@ -86,15 +87,12 @@ func ProductOrderPayload(description, offeringID string, relatedParty []map[stri
 }
 
 // AgreementPayload constructs a valid TMF651 agreement creation payload referencing an existing productOffering.
-func AgreementPayload(name, offeringID string, relatedParty []map[string]any) map[string]any {
+func AgreementPayload(name, offeringID string, engagedParty, relatedParty []map[string]any) map[string]any {
 	p := map[string]any{
 		"@type":         "agreement",
 		"name":          name,
 		"agreementType": "commercial",
-		"engagedParty": []map[string]any{
-			relatedPartyEntry(SellerOrgID, "Seller"),
-			relatedPartyEntry(BuyerOrgID, "Buyer"),
-		},
+		"engagedParty":  engagedParty,
 		"agreementItem": []map[string]any{
 			{
 				"productOffering": []map[string]any{

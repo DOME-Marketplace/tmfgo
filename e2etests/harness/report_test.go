@@ -39,7 +39,7 @@ func TestReportFileRoundTrip(t *testing.T) {
 	s1 := &Scenario{
 		t:    t,
 		name: "Scenario A",
-		mode: ModeStandalone,
+		mode: ModeLocal,
 	}
 	s1.Step("create item", func(st *Step) {
 		st.Equal("status", 201, 201)
@@ -49,7 +49,7 @@ func TestReportFileRoundTrip(t *testing.T) {
 	s2 := &Scenario{
 		t:        t,
 		name:     "Scenario B",
-		mode:     ModeDOMEDev,
+		mode:     ModeProxy,
 		total:    3,
 		passed:   2,
 		failed:   1,
@@ -65,10 +65,10 @@ func TestReportFileRoundTrip(t *testing.T) {
 		t.Fatalf("got %d records, want 2", len(records))
 	}
 
-	if records[0].Scenario != "Scenario A" || records[0].Mode != ModeStandalone || records[0].Total != 1 || records[0].Passed != 1 || records[0].Failed != 0 {
+	if records[0].Scenario != "Scenario A" || records[0].Mode != ModeLocal || records[0].Total != 1 || records[0].Passed != 1 || records[0].Failed != 0 {
 		t.Errorf("unexpected record[0]: %+v", records[0])
 	}
-	if records[1].Scenario != "Scenario B" || records[1].Mode != ModeDOMEDev || records[1].Total != 3 || records[1].Passed != 2 || records[1].Failed != 1 || len(records[1].Failures) != 1 {
+	if records[1].Scenario != "Scenario B" || records[1].Mode != ModeProxy || records[1].Total != 3 || records[1].Passed != 2 || records[1].Failed != 1 || len(records[1].Failures) != 1 {
 		t.Errorf("unexpected record[1]: %+v", records[1])
 	}
 
@@ -94,9 +94,9 @@ func TestFormatConsolidatedSummary(t *testing.T) {
 
 	t.Run("sorted with totals", func(t *testing.T) {
 		records := []SummaryRecord{
-			{Scenario: "Zeta", Mode: ModeStandalone, Total: 10, Passed: 10, Failed: 0},
-			{Scenario: "Alpha", Mode: ModeDOMEDev, Total: 5, Passed: 5, Failed: 0},
-			{Scenario: "Beta", Mode: ModeStandalone, Total: 7, Passed: 7, Failed: 0},
+			{Scenario: "Zeta", Mode: ModeLocal, Total: 10, Passed: 10, Failed: 0},
+			{Scenario: "Alpha", Mode: ModeProxy, Total: 5, Passed: 5, Failed: 0},
+			{Scenario: "Beta", Mode: ModeLocal, Total: 7, Passed: 7, Failed: 0},
 		}
 		out := FormatConsolidatedSummary(records)
 
@@ -106,8 +106,8 @@ func TestFormatConsolidatedSummary(t *testing.T) {
 		if idxAlpha == -1 || idxBeta == -1 || idxZeta == -1 {
 			t.Fatalf("missing scenario names in output:\n%s", out)
 		}
-		if !(idxAlpha < idxBeta && idxBeta < idxZeta) {
-			t.Errorf("expected order Alpha (dome_dev) < Beta (standalone) < Zeta (standalone), got:\n%s", out)
+		if !(idxBeta < idxZeta && idxZeta < idxAlpha) {
+			t.Errorf("expected order Beta (local) < Zeta (local) < Alpha (proxy), got:\n%s", out)
 		}
 		if !strings.Contains(out, "TOTAL (3 scenarios)") {
 			t.Errorf("missing total row in output:\n%s", out)
@@ -122,10 +122,10 @@ func TestFormatConsolidatedSummary(t *testing.T) {
 
 	t.Run("with failures", func(t *testing.T) {
 		records := []SummaryRecord{
-			{Scenario: "OK Scenario", Mode: ModeStandalone, Total: 4, Passed: 4, Failed: 0},
+			{Scenario: "OK Scenario", Mode: ModeLocal, Total: 4, Passed: 4, Failed: 0},
 			{
 				Scenario: "Broken Scenario",
-				Mode:     ModeStandalone,
+				Mode:     ModeLocal,
 				Total:    3,
 				Passed:   2,
 				Failed:   1,
@@ -137,7 +137,7 @@ func TestFormatConsolidatedSummary(t *testing.T) {
 		if !strings.Contains(out, "FAILURES:") {
 			t.Fatalf("expected FAILURES section in output:\n%s", out)
 		}
-		if !strings.Contains(out, "Broken Scenario [standalone] (1 failed):") {
+		if !strings.Contains(out, "Broken Scenario [local] (1 failed):") {
 			t.Errorf("missing failing scenario header in output:\n%s", out)
 		}
 		if !strings.Contains(out, "HTTP status: expected 200, got 403") {

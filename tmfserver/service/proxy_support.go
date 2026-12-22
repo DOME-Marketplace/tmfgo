@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -164,28 +166,28 @@ func (svc *Service) updateRemoteOrLocalObject(ctx context.Context, req *Request,
 	return &Response{StatusCode: http.StatusOK, Body: existingObjectMap}
 }
 
-// listRemoteObjects retrieves objects from the remote TMF server, filters them based on authorization,
-// caches them locally, and returns the requested page.
-func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLimit, userOffset int, fieldSet map[string]bool) (
+// listRemoteObjects retrieves objects from the remote TMF server, caches valid objects locally,
+// optionally filters them based on authorization (checkAuth), and returns the requested page.
+func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLimit, userOffset int, fieldSet map[string]bool, checkAuth bool) (
 	responseObjects []repo.TMFObjectMap, responseHeaders map[string]string, diagnosticObjects []repo.ValidationResult, err error) {
+
+	// Clone query parameters so upstream adjustments never mutate the caller's request.
+	upstreamParams := make(url.Values, len(req.QueryParams))
+	maps.Copy(upstreamParams, req.QueryParams)
 
 	// Delete the attribute selection for the query to the upstream server. We will receive full objects and
 	// perform attribute selection ourselves. This is because we want to store the full objects in our local cache.
-	req.QueryParams.Del("fields")
+	upstreamParams.Del("fields")
 
-	// We forward the same access token that we received from the user
-	upstreamHeaders := map[string]string{
-		"Authorization": "Bearer " + req.AuthUser.AccessToken,
-		"Accept":        "application/json",
-		"Content-Type":  "application/json",
-	}
+	// Forward the caller's access token only when present (avoids empty "Authorization: Bearer ").
+	upstreamHeaders := readHeaders(req)
 
 	// Check if the user wants diagnostic information, which is specified in the query string as '?diagnostic=true'
 	// This is not standard TMF, we use it to report on quality of data
-	diagnostic := req.QueryParams.Has("diagnostic")
+	diagnostic := upstreamParams.Has("diagnostic")
 	if diagnostic {
 		// We do not want to forward this to the remote server
-		req.QueryParams.Del("diagnostic")
+		upstreamParams.Del("diagnostic")
 	}
 
 	responseObjects = make([]repo.TMFObjectMap, 0)
@@ -199,8 +201,8 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 	// We request objects in pages of 100 objects at a time.
 
 	// Delete the paging parameters as we will handle them ourselves
-	req.QueryParams.Del("offset")
-	req.QueryParams.Del("limit")
+	upstreamParams.Del("offset")
+	upstreamParams.Del("limit")
 
 	remoteTotalObjects := 0
 	pageSize := svc.tmfClient.PageSize()
@@ -208,7 +210,7 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 	for {
 
 		// Get one page of objects from the remote server
-		receivedObjects, totalObjects, err := svc.tmfClient.TMFGetList(ctx, req.ResourceName, req.QueryParams, pageSize, pageOffset, upstreamHeaders, nil, req.HealthRequest)
+		receivedObjects, totalObjects, err := svc.tmfClient.TMFGetList(ctx, req.ResourceName, upstreamParams, pageSize, pageOffset, upstreamHeaders, nil, req.HealthRequest)
 		if err != nil {
 			return nil, nil, nil, errl.Errorf("upstream server failed with error: %w", err)
 		}
@@ -224,14 +226,14 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 			break
 		}
 
-		// We check each object to see if the user can access it.
+		// We check each object to see if the user can access it (when checkAuth is true).
 		// Additionally, we cache all the objects received independently of the user's access.
 		for _, receivedObject := range receivedObjects {
 
 			// Perform validations on the received object
 			validations := receivedObject.Validate(req.ResourceName)
 
-			// If the object is invalid, add it to the diagnostic objects and delete it
+			// If the object is invalid, add it to the diagnostic objects and continue
 			if len(validations.Errors) > 0 {
 				invalidObjects++
 				diagnosticObjects = append(diagnosticObjects, validations)
@@ -243,7 +245,7 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 				continue
 			}
 
-			// Convert object to storage representation to save it in the local database
+			// Save the object in the local database
 			storageObject := receivedObject.ToTMFRecord(req.ResourceName)
 			if err := svc.storage.UpsertObject(req, storageObject); err != nil {
 				if !errors.Is(err, &ErrObjectExists{}) {
@@ -253,25 +255,27 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 				}
 			}
 
-			// Check if the user is authorized to access the object
-			authorized, err := svc.checkAuthorization(svc.ruleEngine, req, receivedObject)
-			if !authorized {
-				slog.Debug("object not authorized", "id", receivedObject.ID(), "error", err)
-				// Add diagnostic info if not authorized
-				invalidObjects++
-				diagnosticObjects = append(diagnosticObjects, repo.ValidationResult{
-					ObjectID:   receivedObject.ID(),
-					ObjectType: req.ResourceName,
-					Valid:      false,
-					Errors: []repo.ValidationError{
-						{
-							Field:   receivedObject.ID(),
-							Message: fmt.Sprintf("object %s not authorized: %s", receivedObject.ID(), errl.Error(err)),
-							Code:    "NOT_AUTHORIZED",
+			if checkAuth {
+				// Check if the user is authorized to access the object
+				authorized, err := svc.checkAuthorization(svc.ruleEngine, req, receivedObject)
+				if !authorized {
+					slog.Debug("object not authorized", "id", receivedObject.ID(), "error", err)
+					// Add diagnostic info if not authorized
+					invalidObjects++
+					diagnosticObjects = append(diagnosticObjects, repo.ValidationResult{
+						ObjectID:   receivedObject.ID(),
+						ObjectType: req.ResourceName,
+						Valid:      false,
+						Errors: []repo.ValidationError{
+							{
+								Field:   receivedObject.ID(),
+								Message: fmt.Sprintf("object %s not authorized: %s", receivedObject.ID(), errl.Error(err)),
+								Code:    "NOT_AUTHORIZED",
+							},
 						},
-					},
-				})
-				continue
+					})
+					continue
+				}
 			}
 
 			if offsetCounter < userOffset {

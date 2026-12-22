@@ -12,7 +12,7 @@ import (
 
 func TestReadConfigFile(t *testing.T) {
 	yamlPath := filepath.Join("..", "tmf.yaml")
-	cfg, err := readConfigFile(yamlPath)
+	cfg, err := ReadConfigFile(yamlPath)
 	if err != nil {
 		t.Fatalf("failed to read config file %s: %v", yamlPath, err)
 	}

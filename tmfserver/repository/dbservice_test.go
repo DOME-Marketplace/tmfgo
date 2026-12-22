@@ -747,7 +747,7 @@ func TestGetSummaryOperationLogs(t *testing.T) {
 		}
 	}
 
-	// Page 1, size 2 -> records 1, 2
+	// Page 1, size 2 -> records 5, 4 (newest-first)
 	total, logs, err = repo.GetSummaryOperationLogs(1, 2)
 	if err != nil {
 		t.Fatalf("GetSummaryOperationLogs page 1 failed: %v", err)
@@ -758,17 +758,17 @@ func TestGetSummaryOperationLogs(t *testing.T) {
 	if len(logs) != 2 {
 		t.Fatalf("expected 2 logs for page 1, got %d", len(logs))
 	}
-	if logs[0].ObjectID != "urn:uuid:summary-test-1" {
-		t.Errorf("expected summary-test-1, got %s", logs[0].ObjectID)
+	if logs[0].ObjectID != "urn:uuid:summary-test-5" {
+		t.Errorf("expected summary-test-5, got %s", logs[0].ObjectID)
 	}
 	if logs[0].Action != "CREATE" || logs[0].CallerID != "org-summary-test" {
 		t.Errorf("unexpected log content: %+v", logs[0])
 	}
-	if logs[1].ObjectID != "urn:uuid:summary-test-2" {
-		t.Errorf("expected summary-test-2, got %s", logs[1].ObjectID)
+	if logs[1].ObjectID != "urn:uuid:summary-test-4" {
+		t.Errorf("expected summary-test-4, got %s", logs[1].ObjectID)
 	}
 
-	// Page 2, size 2 -> records 3, 4
+	// Page 2, size 2 -> records 3, 2
 	total, logs, err = repo.GetSummaryOperationLogs(2, 2)
 	if err != nil {
 		t.Fatalf("GetSummaryOperationLogs page 2 failed: %v", err)
@@ -782,11 +782,11 @@ func TestGetSummaryOperationLogs(t *testing.T) {
 	if logs[0].ObjectID != "urn:uuid:summary-test-3" {
 		t.Errorf("expected summary-test-3, got %s", logs[0].ObjectID)
 	}
-	if logs[1].ObjectID != "urn:uuid:summary-test-4" {
-		t.Errorf("expected summary-test-4, got %s", logs[1].ObjectID)
+	if logs[1].ObjectID != "urn:uuid:summary-test-2" {
+		t.Errorf("expected summary-test-2, got %s", logs[1].ObjectID)
 	}
 
-	// Page 3, size 2 -> record 5
+	// Page 3, size 2 -> record 1
 	total, logs, err = repo.GetSummaryOperationLogs(3, 2)
 	if err != nil {
 		t.Fatalf("GetSummaryOperationLogs page 3 failed: %v", err)
@@ -797,8 +797,8 @@ func TestGetSummaryOperationLogs(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("expected 1 log for page 3, got %d", len(logs))
 	}
-	if logs[0].ObjectID != "urn:uuid:summary-test-5" {
-		t.Errorf("expected summary-test-5, got %s", logs[0].ObjectID)
+	if logs[0].ObjectID != "urn:uuid:summary-test-1" {
+		t.Errorf("expected summary-test-1, got %s", logs[0].ObjectID)
 	}
 
 	// Page 4, size 2 -> 0 records

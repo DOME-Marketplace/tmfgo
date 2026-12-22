@@ -62,7 +62,10 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 
 	// Retrieve objects (Remote or Local)
 	if svc.proxyEnabled {
-		if svc.Features.RetrieveLocalFirst {
+		// Only serve directly from local SQLite when RetrieveLocalFirst is enabled,
+		// the resource is public (RetrieveAll only syncs public resources), diagnostic
+		// mode is not requested, and at least one sync pass has completed for it.
+		if svc.Features.RetrieveLocalFirst && resDef.Public && !diagnostic && svc.isResourceSynced(resDef.Name) {
 
 			responseData, responseHeaders, errorResponse = svc.listLocalObjects(req, userLimit, userOffset, fieldSet)
 			if errorResponse != nil {
@@ -73,7 +76,7 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 
 			var err error
 			var diagnosticObjects []repo.ValidationResult
-			responseData, responseHeaders, diagnosticObjects, err = svc.listRemoteObjects(ctx, req, userLimit, userOffset, fieldSet)
+			responseData, responseHeaders, diagnosticObjects, err = svc.listRemoteObjects(ctx, req, userLimit, userOffset, fieldSet, true)
 			if err != nil {
 				return ErrorResponsef(http.StatusInternalServerError, "failed to proxy request: %w", err)
 			}

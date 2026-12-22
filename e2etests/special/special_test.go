@@ -26,26 +26,26 @@ func TestCategory_CTK(t *testing.T) {
 		var targetID string
 
 		s.Step("POST category as Anonymous -> 401", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.Anonymous, apiFamily, resource, harness.CategoryPayload(initialName))
+			resp, _, err := c.Create(ctx, env.Actors.Anonymous, apiFamily, resource, harness.CategoryPayload(initialName))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("POST category as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamily, resource, harness.CategoryPayload(initialName))
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamily, resource, harness.CategoryPayload(initialName))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("POST category as ServerOperatorNoPowers -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.ServerOperatorNoPowers, apiFamily, resource, harness.CategoryPayload(initialName))
+			resp, _, err := c.Create(ctx, env.Actors.ServerOperatorNoPowers, apiFamily, resource, harness.CategoryPayload(initialName))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 
 		s.RequireStep("POST category as ServerOperatorLEAR -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, harness.CategoryPayload(initialName))
+			resp, obj, err := c.Create(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, harness.CategoryPayload(initialName))
 			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 				st.Fail("body: %s", resp.String())
 				return
@@ -58,19 +58,19 @@ func TestCategory_CTK(t *testing.T) {
 		})
 
 		s.Step("GET category as Anonymous -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 			}
 		})
 		s.Step("LIST category as Anonymous includes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.Anonymous, apiFamily, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.Anonymous, apiFamily, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("anonymous list must include category", harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET category as ForeignLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
@@ -78,38 +78,38 @@ func TestCategory_CTK(t *testing.T) {
 
 		patch := map[string]any{"name": updatedName}
 		s.Step("PATCH category as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH category as ServerOperatorLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, targetID, patch)
+			resp, obj, err := c.Patch(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 			}
 		})
 		s.Step("GET category confirms update persisted", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 			}
 		})
 
 		s.Step("DELETE category as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE category as ServerOperatorLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNoContent)
 			}
 		})
 		s.Step("GET deleted category -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}
@@ -133,20 +133,20 @@ func TestOrganization_CTK(t *testing.T) {
 		var targetID string
 
 		s.Step("POST organization as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("POST organization as ServerOperatorNoPowers -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.ServerOperatorNoPowers, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
+			resp, _, err := c.Create(ctx, env.Actors.ServerOperatorNoPowers, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 
 		s.RequireStep("POST organization as ServerOperatorLEAR -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
+			resp, obj, err := c.Create(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, harness.OrganizationPayload(initialName, elsiID))
 			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 				st.Fail("body: %s", resp.String())
 				return
@@ -159,13 +159,13 @@ func TestOrganization_CTK(t *testing.T) {
 		})
 
 		s.Step("GET organization as Anonymous -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 			}
 		})
 		s.Step("GET organization as ForeignLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
@@ -173,38 +173,38 @@ func TestOrganization_CTK(t *testing.T) {
 
 		patch := map[string]any{"tradingName": updatedName}
 		s.Step("PATCH organization as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH organization as ServerOperatorLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, targetID, patch)
+			resp, obj, err := c.Patch(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("tradingName", obj["tradingName"], updatedName)
 			}
 		})
 		s.Step("GET organization confirms update persisted", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("tradingName", obj["tradingName"], updatedName)
 			}
 		})
 
 		s.Step("DELETE organization as SellerLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE organization as ServerOperatorLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNoContent)
 			}
 		})
 		s.Step("GET deleted organization -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}
@@ -228,14 +228,14 @@ func TestIndividual_CTK(t *testing.T) {
 		var targetID string
 
 		s.Step("POST individual as ForeignLEAR for Seller1 -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, harness.IndividualPayload(givenName, initialFamily, harness.SellerOrgID))
+			resp, _, err := c.Create(ctx, env.Actors.ForeignLEAR, apiFamily, resource, harness.IndividualPayload(givenName, initialFamily, harness.SellerOrgID))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 
 		s.RequireStep("POST individual as SellerLEAR -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamily, resource, harness.IndividualPayload(givenName, initialFamily, harness.SellerOrgID))
+			resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamily, resource, harness.IndividualPayload(givenName, initialFamily, harness.SellerOrgID))
 			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 				st.Fail("body: %s", resp.String())
 				return
@@ -249,37 +249,37 @@ func TestIndividual_CTK(t *testing.T) {
 		})
 
 		s.Step("LIST individual as Anonymous -> 401", func(st *harness.Step) {
-			resp, _, err := c.List(ctx, harness.Actors.Anonymous, apiFamily, resource, nil)
+			resp, _, err := c.List(ctx, env.Actors.Anonymous, apiFamily, resource, nil)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("GET individual as Anonymous -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("GET individual as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("LIST individual as ForeignLEAR excludes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.ForeignLEAR, apiFamily, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("foreign list must not include private individual", !harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET individual as SellerLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 			}
 		})
 		s.Step("GET individual as ServerOperatorLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ServerOperatorLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
@@ -287,38 +287,38 @@ func TestIndividual_CTK(t *testing.T) {
 
 		patch := map[string]any{"familyName": updatedFamily}
 		s.Step("PATCH individual as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.ForeignLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH individual as SellerLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
+			resp, obj, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID, patch)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("familyName", obj["familyName"], updatedFamily)
 			}
 		})
 		s.Step("GET individual confirms update persisted", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("familyName", obj["familyName"], updatedFamily)
 			}
 		})
 
 		s.Step("DELETE individual as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.ForeignLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.ForeignLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE individual as SellerLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNoContent)
 			}
 		})
 		s.Step("GET deleted individual -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamily, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamily, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}

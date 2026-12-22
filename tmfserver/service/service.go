@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DOME-Marketplace/tmfgo/config"
@@ -106,6 +107,10 @@ type Service struct {
 	ProductUpdatePower types.OnePower
 	ProductDeletePower types.OnePower
 
+	// Tracks which public resources have completed at least one RetrieveAll sync.
+	syncedMu        sync.RWMutex
+	syncedResources map[string]bool
+
 	// The features of the environment
 	Features config.Features
 }
@@ -173,6 +178,7 @@ func NewTMFService(cnf *config.Config, storage TMFStorer, ruleEngine Authorizer)
 
 	svc.SetLogLevel(3)
 	svc.httpClient = &http.Client{Timeout: 10 * time.Second}
+	svc.syncedResources = make(map[string]bool)
 
 	return svc, nil
 }
@@ -195,6 +201,24 @@ func (s *Service) LogLevel() int {
 
 func (s *Service) SetLogLevel(logLevel int) {
 	s.logLevel = logLevel
+}
+
+func (s *Service) markResourceSynced(resourceName string) {
+	key := strings.ToLower(resourceName)
+	s.syncedMu.Lock()
+	if s.syncedResources == nil {
+		s.syncedResources = make(map[string]bool)
+	}
+	s.syncedResources[key] = true
+	s.syncedMu.Unlock()
+}
+
+func (s *Service) isResourceSynced(resourceName string) bool {
+	key := strings.ToLower(resourceName)
+	s.syncedMu.RLock()
+	synced := s.syncedResources[key]
+	s.syncedMu.RUnlock()
+	return synced
 }
 
 func (s *Service) IsDOME() bool {

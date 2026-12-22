@@ -165,6 +165,10 @@ func PublicResourceNames() []string {
 	return publicResources
 }
 
+func TMFResources() Resources {
+	return tmfResources
+}
+
 // The names of some special objects in the DOME ecosystem
 const ProductOffering = "productOffering"
 const ProductSpecification = "productSpecification"

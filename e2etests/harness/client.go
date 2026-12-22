@@ -22,23 +22,24 @@ type trackedResource struct {
 // Client is an HTTP CTK client built on htc and types.BaseURL/RequestURL.
 // It automatically tracks created resources so t.Cleanup can delete leftovers.
 type Client struct {
-	baseURL types.BaseURL
-	htc     *htc.Client
-	oidc    *MockOIDCServer
-	t       *testing.T
+	baseURL      types.BaseURL
+	htc          *htc.Client
+	oidc         *MockOIDCServer
+	cleanupActor Actor
+	t            *testing.T
 
 	mu      sync.Mutex
 	tracked []trackedResource
 }
 
 // NewClient initializes a CTK HTTP client configured for the given mode.
-func NewClient(t *testing.T, baseURL types.BaseURL, oidc *MockOIDCServer, mode Mode) *Client {
+func NewClient(t *testing.T, baseURL types.BaseURL, oidc *MockOIDCServer, mode Mode, cleanupActor Actor) *Client {
 	t.Helper()
 
 	cfg := &htc.Config{
 		Timeout: 30 * time.Second,
 	}
-	if mode == ModeStandalone {
+	if mode == ModeLocal {
 		cfg.DisableRetries = true
 	} else {
 		cfg.MaxRetries = 2
@@ -50,10 +51,11 @@ func NewClient(t *testing.T, baseURL types.BaseURL, oidc *MockOIDCServer, mode M
 	}
 
 	return &Client{
-		baseURL: baseURL,
-		htc:     htcClient,
-		oidc:    oidc,
-		t:       t,
+		baseURL:      baseURL,
+		htc:          htcClient,
+		oidc:         oidc,
+		cleanupActor: cleanupActor,
+		t:            t,
 	}
 }
 
@@ -116,7 +118,7 @@ func (c *Client) CleanupAll(ctx context.Context, t *testing.T) {
 
 	for i := len(pending) - 1; i >= 0; i-- {
 		res := pending[i]
-		resp, err := c.Delete(ctx, Actors.ServerOperatorLEAR, res.apiFamily, res.resourceName, res.id)
+		resp, err := c.Delete(ctx, c.cleanupActor, res.apiFamily, res.resourceName, res.id)
 		if err != nil {
 			t.Logf("[CLEANUP WARN] failed deleting %s/%s id=%s: %v", res.apiFamily, res.resourceName, res.id, err)
 			continue

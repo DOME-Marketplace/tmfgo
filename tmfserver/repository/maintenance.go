@@ -67,6 +67,7 @@ func ScheduleMaintenance(configuration *config.Config, repo *DBService, upg *tab
 
 }
 
+// TODO: perform optimization
 // PerformMaintenance performs the actual database maintenance tasks (WAL checkpoint,VACUUM and Backup).
 func PerformMaintenance(repo *DBService, dbPath string) error {
 	slog.Info("Executing scheduled database maintenance...")

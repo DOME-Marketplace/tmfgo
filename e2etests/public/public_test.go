@@ -27,26 +27,26 @@ func TestProductOffering_CTK(t *testing.T) {
 
 		// Negative authorization checks on CREATE
 		s.Step("POST productOffering as Anonymous -> 401", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
+			resp, _, err := c.Create(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("POST productOffering with TamperedSeller token -> 400", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.TamperedSeller, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
+			resp, _, err := c.Create(ctx, env.Actors.TamperedSeller, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
 		})
 		s.Step("POST productOffering as SellerNoPowers -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.SellerNoPowers, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
+			resp, _, err := c.Create(ctx, env.Actors.SellerNoPowers, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("POST productOffering as ForeignLEAR claiming Seller1 -> 403", func(st *harness.Step) {
-			payload := harness.ProductOfferingPayload(initialName, "In Design", harness.RelatedPartySeller(harness.SellerOrgID, harness.ServerOperatorDID))
-			resp, _, err := c.Create(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, payload)
+			payload := harness.ProductOfferingPayload(initialName, "In Design", env.RelatedPartySeller(t))
+			resp, _, err := c.Create(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, payload)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
@@ -54,7 +54,7 @@ func TestProductOffering_CTK(t *testing.T) {
 
 		// Create without relatedParty to verify auto-populated Seller/SellerOperator
 		s.RequireStep("POST productOffering as SellerLEAR (In Design) -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
+			resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "In Design", nil))
 			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 				st.Fail("body: %s", resp.String())
 				return
@@ -71,31 +71,31 @@ func TestProductOffering_CTK(t *testing.T) {
 
 		// Visibility BEFORE Launched
 		s.Step("GET unlaunched productOffering as Anonymous -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("LIST unlaunched productOffering as Anonymous excludes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("anonymous list must not include unlaunched offering", !harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET unlaunched productOffering as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("LIST unlaunched productOffering as ForeignLEAR excludes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("foreign list must not include unlaunched offering", !harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET unlaunched productOffering as SellerLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 				st.Equal("name", obj["name"], initialName)
@@ -103,13 +103,13 @@ func TestProductOffering_CTK(t *testing.T) {
 			}
 		})
 		s.Step("LIST unlaunched productOffering as SellerLEAR includes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("seller list must include unlaunched offering", harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET unlaunched productOffering as ServerOperatorLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
@@ -121,48 +121,65 @@ func TestProductOffering_CTK(t *testing.T) {
 			"lifecycleStatus": "Launched",
 		}
 		s.Step("PATCH productOffering as Anonymous -> 401", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("PATCH productOffering as SellerCreateOnly -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.SellerCreateOnly, apiFamilyCatalog, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.SellerCreateOnly, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH productOffering as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
-		s.Step("PATCH productOffering as SellerLEAR to Launched -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID, patch)
-			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
-				st.Equal("id", obj["id"], targetID)
-				st.Equal("name", obj["name"], updatedName)
-				st.Equal("lifecycleStatus", obj["lifecycleStatus"], "Launched")
-			}
-		})
+		if env.Config.Features.OfferingLaunchOnlyByAdmin {
+			s.Step("PATCH productOffering as SellerLEAR to Launched -> 403", func(st *harness.Step) {
+				resp, _, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID, patch)
+				if st.NoError(err) {
+					st.Status(resp.StatusCode, http.StatusForbidden)
+				}
+			})
+			s.RequireStep("PATCH productOffering as ServerOperatorLEAR to Launched -> 200", func(st *harness.Step) {
+				resp, obj, err := c.Patch(ctx, env.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, targetID, patch)
+				if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
+					st.Equal("id", obj["id"], targetID)
+					st.Equal("name", obj["name"], updatedName)
+					st.Equal("lifecycleStatus", obj["lifecycleStatus"], "Launched")
+				}
+			})
+		} else {
+			s.Step("PATCH productOffering as SellerLEAR to Launched -> 200", func(st *harness.Step) {
+				resp, obj, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID, patch)
+				if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
+					st.Equal("id", obj["id"], targetID)
+					st.Equal("name", obj["name"], updatedName)
+					st.Equal("lifecycleStatus", obj["lifecycleStatus"], "Launched")
+				}
+			})
+		}
 
 		// Visibility AFTER Launch
 		s.Step("GET launched productOffering as Anonymous -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 				st.Equal("lifecycleStatus", obj["lifecycleStatus"], "Launched")
 			}
 		})
 		s.Step("LIST launched productOffering as Anonymous includes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("anonymous list must include launched offering", harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET launched productOffering as ForeignLEAR with fields filter -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, url.Values{"fields": {"name,lifecycleStatus"}})
+			resp, obj, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, url.Values{"fields": {"name,lifecycleStatus"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 				st.Equal("name", obj["name"], updatedName)
@@ -172,31 +189,31 @@ func TestProductOffering_CTK(t *testing.T) {
 
 		// Delete authorization checks + verification
 		s.Step("DELETE productOffering as Anonymous -> 401", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("DELETE productOffering as SellerCreateOnly -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerCreateOnly, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerCreateOnly, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE productOffering as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE productOffering as SellerLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusNoContent) {
 				st.True("DELETE response body must be empty", len(resp.Body) == 0)
 			}
 		})
 		s.Step("GET deleted productOffering as SellerLEAR -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}
@@ -217,19 +234,19 @@ func TestProductSpecification_CTK(t *testing.T) {
 		var targetID string
 
 		s.Step("POST productSpecification as Anonymous -> 401", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
+			resp, _, err := c.Create(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusUnauthorized)
 			}
 		})
 		s.Step("POST productSpecification as SellerNoPowers -> 403", func(st *harness.Step) {
-			resp, _, err := c.Create(ctx, harness.Actors.SellerNoPowers, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
+			resp, _, err := c.Create(ctx, env.Actors.SellerNoPowers, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.RequireStep("POST productSpecification as SellerLEAR (In Study) -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
+			resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductSpecificationPayload(initialName, "In Study", nil))
 			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 				st.Fail("body: %s", resp.String())
 				return
@@ -242,19 +259,19 @@ func TestProductSpecification_CTK(t *testing.T) {
 		})
 
 		s.Step("GET unlaunched productSpecification as Anonymous -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("GET unlaunched productSpecification as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("GET unlaunched productSpecification as SellerLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("id", obj["id"], targetID)
 			}
@@ -265,13 +282,13 @@ func TestProductSpecification_CTK(t *testing.T) {
 			"lifecycleStatus": "Launched",
 		}
 		s.Step("PATCH productSpecification as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH productSpecification as SellerLEAR to Launched -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID, patch)
+			resp, obj, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 				st.Equal("lifecycleStatus", obj["lifecycleStatus"], "Launched")
@@ -279,32 +296,32 @@ func TestProductSpecification_CTK(t *testing.T) {
 		})
 
 		s.Step("GET launched productSpecification as Anonymous -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 			}
 		})
 		s.Step("LIST launched productSpecification as Anonymous includes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("anonymous list must include launched spec", harness.ContainsID(list, targetID))
 			}
 		})
 
 		s.Step("DELETE productSpecification as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE productSpecification as SellerLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNoContent)
 			}
 		})
 		s.Step("GET deleted productSpecification -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}
@@ -320,10 +337,7 @@ func TestProductOffering_NegotiatedPrivate_CTK(t *testing.T) {
 		s := harness.NewScenario(t, "TMF620 negotiated private productOffering CTK", env.Mode)
 		const resource = "productOffering"
 
-		parties := harness.RelatedPartySellerAndBuyer(
-			harness.SellerOrgID, harness.ServerOperatorDID,
-			harness.BuyerOrgID, harness.ServerOperatorDID,
-		)
+		parties := env.RelatedPartySellerAndBuyer(t)
 		initialName := fmt.Sprintf("e2e-ctk-%s-negotiated", env.RunID)
 		updatedName := fmt.Sprintf("e2e-ctk-%s-negotiated-updated", env.RunID)
 		var targetID string
@@ -332,67 +346,86 @@ func TestProductOffering_NegotiatedPrivate_CTK(t *testing.T) {
 		s.Step("POST productOffering with relatedParty missing @referredType -> 400", func(st *harness.Step) {
 			invalidParties := []map[string]any{
 				{
-					"id":   "urn:ngsi-ld:organization:did:elsi:" + harness.SellerOrgID,
+					"id":   env.OrgResourceID(t, harness.SellerOrgID),
 					"name": "did:elsi:" + harness.SellerOrgID,
 					"role": "Seller",
 				},
 			}
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", invalidParties))
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", invalidParties))
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
 		})
 
 		// Even though lifecycleStatus is "Launched", having Buyer/BuyerOperator makes it private.
-		s.RequireStep("POST negotiated productOffering (Launched + Buyer) as SellerLEAR -> 201", func(st *harness.Step) {
-			resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", parties))
-			if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
-				st.Fail("body: %s", resp.String())
-				return
-			}
-			id, _ := obj["id"].(string)
-			st.NonEmpty("id", id)
-			targetID = id
-		})
+		if env.Config.Features.OfferingLaunchOnlyByAdmin {
+			s.Step("POST negotiated productOffering (Launched + Buyer) as SellerLEAR -> 403", func(st *harness.Step) {
+				resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", parties))
+				if st.NoError(err) {
+					st.Status(resp.StatusCode, http.StatusForbidden)
+				}
+			})
+			s.RequireStep("POST negotiated productOffering (Launched + Buyer) as ServerOperatorLEAR -> 201", func(st *harness.Step) {
+				resp, obj, err := c.Create(ctx, env.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", parties))
+				if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
+					st.Fail("body: %s", resp.String())
+					return
+				}
+				id, _ := obj["id"].(string)
+				st.NonEmpty("id", id)
+				targetID = id
+			})
+		} else {
+			s.RequireStep("POST negotiated productOffering (Launched + Buyer) as SellerLEAR -> 201", func(st *harness.Step) {
+				resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, harness.ProductOfferingPayload(initialName, "Launched", parties))
+				if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
+					st.Fail("body: %s", resp.String())
+					return
+				}
+				id, _ := obj["id"].(string)
+				st.NonEmpty("id", id)
+				targetID = id
+			})
+		}
 
 		s.Step("GET negotiated offering as Anonymous -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("LIST negotiated offering as Anonymous excludes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.Anonymous, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("anonymous list must not include negotiated private offering", !harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET negotiated offering as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("LIST negotiated offering as ForeignLEAR excludes ID", func(st *harness.Step) {
-			resp, list, err := c.List(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
+			resp, list, err := c.List(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, url.Values{"limit": {"100"}})
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.True("foreign list must not include negotiated private offering", !harness.ContainsID(list, targetID))
 			}
 		})
 		s.Step("GET negotiated offering as SellerLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
 		})
 		s.Step("GET negotiated offering as BuyerLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
 		})
 		s.Step("GET negotiated offering as ServerOperatorLEAR -> 200", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.ServerOperatorLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusOK)
 			}
@@ -403,19 +436,19 @@ func TestProductOffering_NegotiatedPrivate_CTK(t *testing.T) {
 			"relatedParty": parties,
 		}
 		s.Step("PATCH negotiated offering as ForeignLEAR -> 403", func(st *harness.Step) {
-			resp, _, err := c.Patch(ctx, harness.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
+			resp, _, err := c.Patch(ctx, env.Actors.ForeignLEAR, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("PATCH negotiated offering as BuyerLEAR -> 200", func(st *harness.Step) {
-			resp, obj, err := c.Patch(ctx, harness.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID, patch)
+			resp, obj, err := c.Patch(ctx, env.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID, patch)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 			}
 		})
 		s.Step("GET negotiated offering confirms Buyer update persisted", func(st *harness.Step) {
-			resp, obj, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, obj, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) && st.Status(resp.StatusCode, http.StatusOK) {
 				st.Equal("name", obj["name"], updatedName)
 			}
@@ -423,19 +456,19 @@ func TestProductOffering_NegotiatedPrivate_CTK(t *testing.T) {
 
 		// Buyer cannot delete private objects directly
 		s.Step("DELETE negotiated offering as BuyerLEAR -> 403", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.BuyerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusForbidden)
 			}
 		})
 		s.Step("DELETE negotiated offering as SellerLEAR -> 204", func(st *harness.Step) {
-			resp, err := c.Delete(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, err := c.Delete(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNoContent)
 			}
 		})
 		s.Step("GET deleted negotiated offering -> 404", func(st *harness.Step) {
-			resp, _, err := c.Get(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
+			resp, _, err := c.Get(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, targetID)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusNotFound)
 			}
@@ -475,7 +508,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 				"href": missingSpecID,
 				"name": "Missing Spec",
 			}
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
@@ -486,7 +519,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 			payload["attachment"] = []map[string]any{
 				{"name": "relative", "href": "/tmf-api/productCatalogManagement/v4/productSpecification/1"},
 			}
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
@@ -497,7 +530,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 			payload["attachment"] = []map[string]any{
 				{"name": "ftp", "href": "ftp://example.com/terms.pdf"},
 			}
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
@@ -508,17 +541,17 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 			payload["attachment"] = []map[string]any{
 				{"name": "missing-pdf", "href": attachmentServer.URL + "/missing.pdf"},
 			}
-			resp, _, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
+			resp, _, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
 			if st.NoError(err) {
 				st.Status(resp.StatusCode, http.StatusBadRequest)
 			}
 		})
 
-		if env.Mode == harness.ModeStandalone {
+		if env.Mode == harness.ModeLocal {
 			var specID string
 			s.RequireStep("POST prerequisite productSpecification -> 201", func(st *harness.Step) {
 				specName := fmt.Sprintf("e2e-ctk-%s-href-spec", env.RunID)
-				resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, "productSpecification", harness.ProductSpecificationPayload(specName, "In Study", nil))
+				resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, "productSpecification", harness.ProductSpecificationPayload(specName, "In Study", nil))
 				if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 					st.Fail("body: %s", resp.String())
 					return
@@ -533,7 +566,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 				payload["attachment"] = []map[string]any{
 					{"name": "terms", "href": attachmentServer.URL + "/terms.pdf"},
 				}
-				resp, obj, err := c.Create(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
+				resp, obj, err := c.Create(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, payload)
 				if !st.NoError(err) || !st.Status(resp.StatusCode, http.StatusCreated) {
 					st.Fail("body: %s", resp.String())
 					return
@@ -549,7 +582,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 						"href": missingSpecID,
 					},
 				}
-				resp, _, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, offeringID, patch)
+				resp, _, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, offeringID, patch)
 				if st.NoError(err) {
 					st.Status(resp.StatusCode, http.StatusBadRequest)
 				}
@@ -562,7 +595,7 @@ func TestHrefReferenceValidation_CTK(t *testing.T) {
 						"href": specID,
 					},
 				}
-				resp, _, err := c.Patch(ctx, harness.Actors.SellerLEAR, apiFamilyCatalog, resource, offeringID, patch)
+				resp, _, err := c.Patch(ctx, env.Actors.SellerLEAR, apiFamilyCatalog, resource, offeringID, patch)
 				if st.NoError(err) {
 					st.Status(resp.StatusCode, http.StatusOK)
 				}

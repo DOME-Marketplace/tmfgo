@@ -16,15 +16,23 @@ func main() {
 }
 
 func run() int {
-	verbose := flag.Bool("v", false, "verbose diagnostic mode (sets E2E_VERBOSE=1 and passes -v to go test)")
-	mode := flag.String("mode", "", "E2E mode: standalone, dome_dev, or both (sets E2E_MODE)")
-	target := flag.String("target", "", "external target base URL (sets E2E_TARGET_URL)")
-	race := flag.Bool("race", false, "pass -race to go test")
-	runPattern := flag.String("run", "", "pass -run <pattern> to go test")
-	count := flag.String("count", "1", "pass -count=<count> to go test")
-	timeout := flag.String("timeout", "120s", "pass -timeout=<timeout> to go test")
-	reportOut := flag.String("report", "", "optional path to persist the JSONL CTK report file")
-	flag.Parse()
+	fs := flag.NewFlagSet("ctk", flag.ContinueOnError)
+	verbose := fs.Bool("v", false, "verbose diagnostic mode (sets E2E_VERBOSE=1 and passes -v to go test)")
+	proxy := fs.String("proxy", "", "proxy mode: false (default offline), true, or both (sets E2E_PROXY)")
+	diskDB := fs.Bool("db", false, "use temporary per-test disk SQLite database files instead of :memory: (sets E2E_DISK_DB=1)")
+	configPath := fs.String("config", "", "path to base tmf.yaml config file (sets E2E_CONFIG)")
+	target := fs.String("target", "", "external target base URL (sets E2E_TARGET_URL)")
+	race := fs.Bool("race", false, "pass -race to go test")
+	runPattern := fs.String("run", "", "pass -run <pattern> to go test")
+	count := fs.String("count", "1", "pass -count=<count> to go test")
+	timeout := fs.String("timeout", "120s", "pass -timeout=<timeout> to go test")
+	reportOut := fs.String("report", "", "optional path to persist the JSONL CTK report file")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	reportPath := strings.TrimSpace(*reportOut)
 	if reportPath == "" {
@@ -64,7 +72,7 @@ func run() int {
 		args = append(args, "-run", *runPattern)
 	}
 
-	pkgs := flag.Args()
+	pkgs := fs.Args()
 	if len(pkgs) == 0 {
 		pkgs = []string{"./e2etests/..."}
 	}
@@ -75,8 +83,14 @@ func run() int {
 	if *verbose {
 		env = setEnv(env, "E2E_VERBOSE", "1")
 	}
-	if m := strings.TrimSpace(*mode); m != "" {
-		env = setEnv(env, "E2E_MODE", m)
+	if p := strings.TrimSpace(*proxy); p != "" {
+		env = setEnv(env, "E2E_PROXY", p)
+	}
+	if *diskDB {
+		env = setEnv(env, "E2E_DISK_DB", "1")
+	}
+	if cp := strings.TrimSpace(*configPath); cp != "" {
+		env = setEnv(env, "E2E_CONFIG", cp)
 	}
 	if tgt := strings.TrimSpace(*target); tgt != "" {
 		env = setEnv(env, "E2E_TARGET_URL", tgt)

@@ -740,9 +740,234 @@ func TestRetrieveAll_ProxyDisabledDoesNotPanic(t *testing.T) {
 	svc := &Service{proxyEnabled: false}
 
 	// Must return cleanly without spawning a panicking goroutine
-	svc.ScheduleRetrieveAll()
+	svc.ScheduleRetrieveAll(false)
 
 	if err := svc.RetrieveAll(context.Background(), false); err == nil {
 		t.Fatalf("expected error from RetrieveAll when proxy is disabled")
+	}
+}
+
+func TestListRemoteObjects_Unified(t *testing.T) {
+	var gotAuthHeader string
+	var gotQuery url.Values
+
+	const offeringJSON = `[{"id":"urn:ngsi-ld:product-offering:1","href":"urn:ngsi-ld:product-offering:1","@type":"productOffering","name":"Private Offer","lifecycleStatus":"In Study","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"}]}]`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuthHeader = r.Header.Get("Authorization")
+		gotQuery = r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Total-Count", "1")
+		w.WriteHeader(http.StatusOK)
+		if gotQuery.Get("offset") != "0" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_, _ = w.Write([]byte(offeringJSON))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(&TMFClientConfig{
+		BaseURL:  types.MustParseBaseURL(srv.URL),
+		Timeout:  5,
+		PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	svc := newLocalTestService(t)
+	svc.proxyEnabled = true
+	svc.tmfClient = client
+	svc.ServerOperatorDid = "did:elsi:VATES-OP"
+
+	// 1. checkAuth=false with empty AccessToken: no Authorization header, returns object, no QueryParams mutation.
+	qp := url.Values{
+		"fields":     {"name"},
+		"offset":     {"0"},
+		"limit":      {"10"},
+		"diagnostic": {"true"},
+	}
+	reqNoToken := &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  qp,
+	}
+
+	objs, headers, _, err := svc.listRemoteObjects(context.Background(), reqNoToken, 10, 0, nil, false)
+	if err != nil {
+		t.Fatalf("listRemoteObjects(checkAuth=false) failed: %v", err)
+	}
+	if len(objs) != 1 || headers["X-Result-Count"] != "1" {
+		t.Fatalf("expected 1 object with checkAuth=false, got len=%d headers=%v", len(objs), headers)
+	}
+	if gotAuthHeader != "" {
+		t.Errorf("expected empty Authorization header when AccessToken is empty, got %q", gotAuthHeader)
+	}
+	if gotQuery.Has("fields") || gotQuery.Has("diagnostic") {
+		t.Errorf("expected fields and diagnostic stripped upstream, got query=%v", gotQuery)
+	}
+	if !qp.Has("fields") || !qp.Has("offset") || !qp.Has("limit") || !qp.Has("diagnostic") {
+		t.Errorf("req.QueryParams was mutated: %v", qp)
+	}
+
+	// 2. checkAuth=true with AccessToken: sends Bearer token and filters unauthorized object.
+	reqWithToken := &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{},
+		AuthUser: types.AuthUser{
+			IsAuthenticated:        true,
+			OrganizationIdentifier: "VATES-FOREIGN",
+			IsLEAR:                 true,
+			AccessToken:            "tok-123",
+		},
+	}
+
+	objs, headers, diags, err := svc.listRemoteObjects(context.Background(), reqWithToken, 10, 0, nil, true)
+	if err != nil {
+		t.Fatalf("listRemoteObjects(checkAuth=true) failed: %v", err)
+	}
+	if gotAuthHeader != "Bearer tok-123" {
+		t.Errorf("expected Authorization %q, got %q", "Bearer tok-123", gotAuthHeader)
+	}
+	if len(objs) != 0 || headers["X-Result-Count"] != "0" {
+		t.Fatalf("expected 0 authorized objects for foreign user, got len=%d headers=%v", len(objs), headers)
+	}
+	if len(diags) != 1 || len(diags[0].Errors) == 0 || diags[0].Errors[0].Code != "NOT_AUTHORIZED" {
+		t.Errorf("expected NOT_AUTHORIZED diagnostic, got %+v", diags)
+	}
+}
+
+func TestListTMFObjects_ProxyRetrieveLocalFirst(t *testing.T) {
+	var remoteCalls atomic.Int32
+
+	const (
+		offeringJSON = `[{"id":"urn:ngsi-ld:product-offering:pub-1","href":"urn:ngsi-ld:product-offering:pub-1","@type":"productOffering","name":"Public Offer","lifecycleStatus":"Launched","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"}]}]`
+		orderJSON    = `[{"id":"urn:ngsi-ld:product-order:priv-1","href":"urn:ngsi-ld:product-order:priv-1","@type":"productOrder","description":"Private Order","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-BUYER1","name":"did:elsi:VATES-BUYER1","role":"Buyer","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"BuyerOperator","@referredType":"Organization"}]}]`
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Total-Count", "1")
+		w.WriteHeader(http.StatusOK)
+		if r.URL.Query().Get("offset") != "0" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		if r.URL.Path == "/tmf-api/productOrderingManagement/v4/productOrder" {
+			_, _ = w.Write([]byte(orderJSON))
+			return
+		}
+		_, _ = w.Write([]byte(offeringJSON))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(&TMFClientConfig{
+		BaseURL:  types.MustParseBaseURL(srv.URL),
+		Timeout:  5,
+		PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	svc := newLocalTestService(t)
+	svc.proxyEnabled = true
+	svc.Features.RetrieveLocalFirst = true
+	svc.tmfClient = client
+	svc.ServerOperatorDid = "did:elsi:VATES-OP"
+
+	// 1. Public resource BEFORE sync -> falls back to remote and caches locally.
+	resp := svc.ListTMFObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unsynced public LIST expected 200, got %d (%v)", resp.StatusCode, resp.Body)
+	}
+	if got := remoteCalls.Load(); got == 0 {
+		t.Fatalf("expected remote call for unsynced public resource, got 0")
+	}
+	list := resp.Body.([]repository.TMFObjectMap)
+	if len(list) != 1 || list[0].ID() != "urn:ngsi-ld:product-offering:pub-1" {
+		t.Fatalf("unexpected unsynced public LIST body: %+v", list)
+	}
+
+	// 2. Public resource AFTER sync -> served from local SQLite without calling remote.
+	svc.markResourceSynced("productOffering")
+	callsBefore := remoteCalls.Load()
+	resp = svc.ListTMFObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("synced public LIST expected 200, got %d (%v)", resp.StatusCode, resp.Body)
+	}
+	if remoteCalls.Load() != callsBefore {
+		t.Fatalf("expected 0 remote calls for synced public resource, got %d", remoteCalls.Load()-callsBefore)
+	}
+	list = resp.Body.([]repository.TMFObjectMap)
+	if len(list) != 1 || list[0].ID() != "urn:ngsi-ld:product-offering:pub-1" {
+		t.Fatalf("unexpected synced public LIST body: %+v", list)
+	}
+
+	// 3. Public resource AFTER sync WITH ?diagnostic=true -> calls remote.
+	callsBefore = remoteCalls.Load()
+	resp = svc.ListTMFObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{"diagnostic": {"true"}},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("diagnostic public LIST expected 200, got %d (%v)", resp.StatusCode, resp.Body)
+	}
+	if remoteCalls.Load() <= callsBefore {
+		t.Fatalf("expected remote call for ?diagnostic=true even after sync")
+	}
+
+	// 4. Non-public resource -> always calls remote even with RetrieveLocalFirst=true and synced flag.
+	svc.markResourceSynced("productOrder")
+	callsBefore = remoteCalls.Load()
+	resp = svc.ListTMFObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productOrderingManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOrder",
+		QueryParams:  url.Values{},
+		AuthUser: types.AuthUser{
+			IsAuthenticated:        true,
+			OrganizationIdentifier: "VATES-SELLER1",
+			IsLEAR:                 true,
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("non-public LIST expected 200, got %d (%v)", resp.StatusCode, resp.Body)
+	}
+	if remoteCalls.Load() <= callsBefore {
+		t.Fatalf("expected remote call for non-public resource even with RetrieveLocalFirst=true")
+	}
+	list = resp.Body.([]repository.TMFObjectMap)
+	if len(list) != 1 || list[0].ID() != "urn:ngsi-ld:product-order:priv-1" {
+		t.Fatalf("unexpected non-public LIST body: %+v", list)
 	}
 }

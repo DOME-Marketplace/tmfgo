@@ -1,7 +1,6 @@
 package tmfserver
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -69,16 +68,10 @@ func Run(configuration *config.Config, deleteInvalid bool) error {
 		return errl.Errorf("failed to create service: %w", err)
 	}
 
-	if deleteInvalid {
-		err = tmfService.RetrieveAll(context.Background(), deleteInvalid)
-		if err != nil {
-			return errl.Errorf("failed to retrieve all objects: %w", err)
-		}
-		return nil
-	}
-
 	// Schedule retrieve all when proxy mode is enabled
-	tmfService.ScheduleRetrieveAll()
+	if configuration.ProxyEnabled {
+		tmfService.ScheduleRetrieveAll(deleteInvalid)
+	}
 
 	// Create Fiber web server with custom configuration
 	webServer := fiber.New(fiber.Config{
