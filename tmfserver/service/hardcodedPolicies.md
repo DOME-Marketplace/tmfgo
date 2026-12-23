@@ -182,7 +182,7 @@ We deliberately keep some redundancy in the policy definitions across the differ
   - If the caller is `Seller`, the `SellerOperator` must be the `ServerOperator`.
   - If the caller is `SellerOperator`, it must be the same as the `ServerOperator`.
 
-- **Special case when Seller info is omitted:** If the incoming object does not include `Seller` and `SellerOperator` attributes, the Access Control component automatically sets `Seller` to the caller and `SellerOperator` to the `ServerOperator`.
+- **Special case when Seller info is omitted:** If the incoming object does not include `Seller` and `SellerOperator` attributes, CREATE validation (`verifyObjectOnCreate`) resolves the real `Organization` records and automatically sets `Seller` to the caller and `SellerOperator` to the `ServerOperator` before policy evaluation. The policy evaluator itself is read-only and expects both attributes to already be present.
 
 #### Private objects
 

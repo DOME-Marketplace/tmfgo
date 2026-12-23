@@ -625,11 +625,14 @@ const schemaBothLastUpdateAndRelatedParty = "https://raw.githubusercontent.com/D
 const schemaRelatedParty = "https://raw.githubusercontent.com/DOME-Marketplace/tmf-api/refs/heads/main/DOME/ShareableEntity.schema.json"
 const schemaLastUpdate = "https://raw.githubusercontent.com/DOME-Marketplace/tmf-api/refs/heads/main/DOME/TrackedEntity.schema.json"
 
-// SetDefaultSchemaLocation sets the object schemaLocation to its default schema location for the given action
-func (obj TMFObjectMap) SetDefaultSchemaLocation(action *config.Action) {
+// SetDefaultSchemaLocation sets the object schemaLocation to its default schema location for the given resource definition.
+func (obj TMFObjectMap) SetDefaultSchemaLocation(res *config.Resource) {
+	if res == nil {
+		return
+	}
 
-	needsLastUpdate := !action.HasField("lastUpdate")
-	needsRelatedParty := !action.HasField("relatedParty")
+	needsLastUpdate := !res.HasField("lastUpdate")
+	needsRelatedParty := !res.HasField("relatedParty")
 
 	if needsLastUpdate && needsRelatedParty {
 		obj.SetSchemaLocation(schemaBothLastUpdateAndRelatedParty)
@@ -819,39 +822,73 @@ func (obj TMFObjectMap) String() string {
 	return string(data)
 }
 
-// setSellerAndBuyerInfo adds the required fields to the incoming object argument
-// It calls the appropriate version-specific function based on the API version
+// RelatedPartyRef holds the resolved TMF Organization reference and ELSI DID
+// used when populating Seller and SellerOperator entries in relatedParty.
+type RelatedPartyRef struct {
+	ID   string
+	Href string
+	DID  string
+}
+
+func normalizeDID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if !strings.HasPrefix(id, "did:elsi:") {
+		return "did:elsi:" + id
+	}
+	return id
+}
+
+func normalizePartyRef(ref RelatedPartyRef) RelatedPartyRef {
+	ref.DID = normalizeDID(ref.DID)
+	if ref.ID == "" && ref.DID != "" {
+		ref.ID = "urn:ngsi-ld:organization:" + ref.DID
+	}
+	if ref.Href == "" {
+		ref.Href = ref.ID
+	}
+	return ref
+}
+
+// SetSellerInfo adds the required Seller and SellerOperator fields to the incoming object
+// using synthesized urn:ngsi-ld:organization:<did> identifiers. Prefer SetSellerInfoWithRefs
+// when real server-assigned Organization IDs have been resolved.
 func (obj TMFObjectMap) SetSellerInfo(serverOperatorDid string, organizationIdentifier string, apiVersion string) (err error) {
+	return obj.SetSellerInfoWithRefs(
+		RelatedPartyRef{DID: serverOperatorDid},
+		RelatedPartyRef{DID: organizationIdentifier},
+		apiVersion,
+	)
+}
+
+// SetSellerInfoWithRefs adds the required Seller and SellerOperator fields to the incoming object
+// using the supplied Organization references without synthesizing IDs when real IDs are provided.
+func (obj TMFObjectMap) SetSellerInfoWithRefs(serverOperator, seller RelatedPartyRef, apiVersion string) (err error) {
 	// We do nothing for Individual or Organization objects, which are special and do not have Seller info
-	objType := obj.Type()
-	objType = strings.ToLower(objType)
+	objType := strings.ToLower(obj.Type())
 	if objType == "individual" || objType == "organization" {
 		return nil
 	}
 
+	serverOperator = normalizePartyRef(serverOperator)
+	seller = normalizePartyRef(seller)
+
 	switch apiVersion {
 	case "v4":
-		return setSellerInfoV4(obj, serverOperatorDid, organizationIdentifier)
+		return setSellerInfoV4(obj, serverOperator, seller)
 	case "v5":
-		return setSellerInfoV5(obj, serverOperatorDid, organizationIdentifier)
+		return setSellerInfoV5(obj, serverOperator, seller)
 	default:
-		// Default to V5 for backward compatibility
-		return setSellerInfoV4(obj, serverOperatorDid, organizationIdentifier)
+		// Default to V4 for backward compatibility
+		return setSellerInfoV4(obj, serverOperator, seller)
 	}
 }
 
 // setSellerInfoV4 adds the required fields to the incoming object argument for V4 API
 // Specifically, the Seller and SellerOperator roles are added to the relatedParty list
-func setSellerInfoV4(tmfObjectMap map[string]any, serverOperatorDid string, organizationIdentifier string) (err error) {
-
-	// Normalize the organization identifier to the DID format
-	if !strings.HasPrefix(organizationIdentifier, "did:elsi:") {
-		organizationIdentifier = "did:elsi:" + organizationIdentifier
-	}
-
-	if !strings.HasPrefix(serverOperatorDid, "did:elsi:") {
-		serverOperatorDid = "did:elsi:" + serverOperatorDid
-	}
+func setSellerInfoV4(tmfObjectMap map[string]any, serverOperator, seller RelatedPartyRef) (err error) {
 
 	// Look for the "Seller", "SellerOperator", "Buyer" and "BuyerOperator" roles
 	relatedParties := jpath.GetList(tmfObjectMap, "relatedParty")
@@ -859,23 +896,23 @@ func setSellerInfoV4(tmfObjectMap map[string]any, serverOperatorDid string, orga
 	// Build the two entries for V4 format
 	sellerEntry := map[string]any{
 		"role":          "Seller",
-		"id":            "urn:ngsi-ld:organization:" + organizationIdentifier,
-		"href":          "urn:ngsi-ld:organization:" + organizationIdentifier,
-		"name":          organizationIdentifier,
+		"id":            seller.ID,
+		"href":          seller.Href,
+		"name":          seller.DID,
 		"@referredType": "Organization",
 	}
-	sellerOperator := map[string]any{
+	sellerOperatorEntry := map[string]any{
 		"role":          "SellerOperator",
-		"id":            "urn:ngsi-ld:organization:" + serverOperatorDid,
-		"href":          "urn:ngsi-ld:organization:" + serverOperatorDid,
-		"name":          serverOperatorDid,
+		"id":            serverOperator.ID,
+		"href":          serverOperator.Href,
+		"name":          serverOperator.DID,
 		"@referredType": "Organization",
 	}
 
 	// If the object does not have a 'relatedParty' array, create one with Seller=caller and SelletOperator=server_operator
 	if len(relatedParties) == 0 {
 		slog.Debug("setSellerAndBuyerInfoV4: no relatedParty, adding seller and sellerOperator")
-		tmfObjectMap["relatedParty"] = []any{sellerEntry, sellerOperator}
+		tmfObjectMap["relatedParty"] = []any{sellerEntry, sellerOperatorEntry}
 		return nil
 	}
 
@@ -912,7 +949,7 @@ func setSellerInfoV4(tmfObjectMap map[string]any, serverOperatorDid string, orga
 		}
 		if rpRole == "selleroperator" {
 			// Overwrite the entry, because we can not allow the user to create fake info
-			newRelatedParties = append(newRelatedParties, sellerOperator)
+			newRelatedParties = append(newRelatedParties, sellerOperatorEntry)
 			foundSellerOperator = true
 			continue
 		}
@@ -921,14 +958,14 @@ func setSellerInfoV4(tmfObjectMap map[string]any, serverOperatorDid string, orga
 
 	if !foundSeller {
 		// Add the seller if it is not already in the list
-		slog.Debug("setSellerAndBuyerInfoV4: adding seller", "organizationIdentifier", organizationIdentifier)
+		slog.Debug("setSellerAndBuyerInfoV4: adding seller", "organizationIdentifier", seller.DID)
 		newRelatedParties = append(newRelatedParties, sellerEntry)
 	}
 
 	if !foundSellerOperator {
 		// Add the seller operator if it is not already in the list
-		slog.Debug("setSellerAndBuyerInfoV4: adding seller operator", "organizationIdentifier", organizationIdentifier)
-		newRelatedParties = append(newRelatedParties, sellerOperator)
+		slog.Debug("setSellerAndBuyerInfoV4: adding seller operator", "organizationIdentifier", serverOperator.DID)
+		newRelatedParties = append(newRelatedParties, sellerOperatorEntry)
 	}
 
 	tmfObjectMap["relatedParty"] = newRelatedParties
@@ -939,12 +976,7 @@ func setSellerInfoV4(tmfObjectMap map[string]any, serverOperatorDid string, orga
 
 // setSellerInfoV5 adds the required fields to the incoming object argument
 // Specifically, the Seller and SellerOperator roles are added to the relatedParty list
-func setSellerInfoV5(tmfObjectMap map[string]any, serverOperatorDid string, organizationIdentifier string) (err error) {
-
-	// Normalize all organization identifiers to the DID format
-	if !strings.HasPrefix(organizationIdentifier, "did:elsi:") {
-		organizationIdentifier = "did:elsi:" + organizationIdentifier
-	}
+func setSellerInfoV5(tmfObjectMap map[string]any, serverOperator, seller RelatedPartyRef) (err error) {
 
 	// Look for the "Seller", "SellerOperator", "Buyer" and "BuyerOperator" roles
 	relatedParties := jpath.GetList(tmfObjectMap, "relatedParty")
@@ -955,27 +987,27 @@ func setSellerInfoV5(tmfObjectMap map[string]any, serverOperatorDid string, orga
 		"@type": "RelatedPartyRefOrPartyRoleRef",
 		"partyOrPartyRole": map[string]any{
 			"@type":         "PartyRef",
-			"href":          "urn:ngsi-ld:organization:" + organizationIdentifier,
-			"id":            "urn:ngsi-ld:organization:" + organizationIdentifier,
-			"name":          organizationIdentifier,
+			"href":          seller.Href,
+			"id":            seller.ID,
+			"name":          seller.DID,
 			"@referredType": "Organization",
 		},
 	}
-	sellerOperator := map[string]any{
+	sellerOperatorEntry := map[string]any{
 		"role":  "SellerOperator",
 		"@type": "RelatedPartyRefOrPartyRoleRef",
 		"partyOrPartyRole": map[string]any{
 			"@type":         "PartyRef",
-			"href":          "urn:ngsi-ld:organization:" + serverOperatorDid,
-			"id":            "urn:ngsi-ld:organization:" + serverOperatorDid,
-			"name":          serverOperatorDid,
+			"href":          serverOperator.Href,
+			"id":            serverOperator.ID,
+			"name":          serverOperator.DID,
 			"@referredType": "Organization",
 		},
 	}
 
 	if len(relatedParties) == 0 {
 		slog.Debug("setSellerAndBuyerInfo: no relatedParty, adding seller and sellerOperator")
-		tmfObjectMap["relatedParty"] = []any{sellerEntry, sellerOperator}
+		tmfObjectMap["relatedParty"] = []any{sellerEntry, sellerOperatorEntry}
 		return nil
 	}
 
@@ -1009,7 +1041,7 @@ func setSellerInfoV5(tmfObjectMap map[string]any, serverOperatorDid string, orga
 		}
 		if rpRole == "selleroperator" {
 			// Overwrite the entry, because we can not allow the user to create fake info
-			newRelatedParties = append(newRelatedParties, sellerOperator)
+			newRelatedParties = append(newRelatedParties, sellerOperatorEntry)
 			foundSellerOperator = true
 			continue
 		}
@@ -1018,14 +1050,14 @@ func setSellerInfoV5(tmfObjectMap map[string]any, serverOperatorDid string, orga
 
 	if !foundSeller {
 		// Add the seller if it is not already in the list
-		slog.Debug("setSellerAndBuyerInfo: adding seller", "organizationIdentifier", organizationIdentifier)
+		slog.Debug("setSellerAndBuyerInfo: adding seller", "organizationIdentifier", seller.DID)
 		newRelatedParties = append(newRelatedParties, sellerEntry)
 	}
 
 	if !foundSellerOperator {
 		// Add the seller operator if it is not already in the list
-		slog.Debug("setSellerAndBuyerInfo: adding seller operator", "organizationIdentifier", organizationIdentifier)
-		newRelatedParties = append(newRelatedParties, sellerOperator)
+		slog.Debug("setSellerAndBuyerInfo: adding seller operator", "organizationIdentifier", serverOperator.DID)
+		newRelatedParties = append(newRelatedParties, sellerOperatorEntry)
 	}
 
 	tmfObjectMap["relatedParty"] = newRelatedParties

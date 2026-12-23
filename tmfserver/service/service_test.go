@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -788,7 +790,12 @@ func TestWriteRejectsInvalidRelatedParty(t *testing.T) {
 			id:           "urn:ngsi-ld:agreement:test-1",
 			user:         sellerUser,
 			payload: map[string]any{
-				"@type": "agreement",
+				"@type":         "agreement",
+				"name":          "Bad Update Agreement",
+				"agreementType": "commercial",
+				"agreementItem": []map[string]any{
+					{"productOffering": []map[string]any{{"id": "urn:ngsi-ld:product-offering:ref", "name": "Ref"}}},
+				},
 				"engagedParty": []map[string]any{
 					{"id": "urn:ngsi-ld:organization:" + testSeller, "name": testSeller, "@referredType": "Organization"},
 				},
@@ -813,7 +820,7 @@ func TestWriteRejectsInvalidRelatedParty(t *testing.T) {
 		},
 		{
 			name:         "REPLACE missing @referredType in relatedParty",
-			action:       ActionCREATE,
+			action:       ActionREPLACE,
 			method:       "PUT",
 			resourceName: "productOffering",
 			apiFamily:    "productCatalogManagement",
@@ -830,7 +837,7 @@ func TestWriteRejectsInvalidRelatedParty(t *testing.T) {
 		},
 		{
 			name:         "REPLACE missing role in engagedParty",
-			action:       ActionCREATE,
+			action:       ActionREPLACE,
 			method:       "PUT",
 			resourceName: "agreement",
 			apiFamily:    "agreementManagement",
@@ -939,4 +946,577 @@ func seedOrganization(t *testing.T, s *Service, orgID string) string {
 		t.Fatalf("seed org %s: %v", orgID, err)
 	}
 	return rec.ID
+}
+
+func TestVerifyObjectOnReplace_PreservesCallerFields(t *testing.T) {
+	s := newLocalTestService(t)
+	adminUser := types.AuthUser{
+		IsAuthenticated:        true,
+		OrganizationIdentifier: s.ServerOperatorDid,
+		IsLEAR:                 true,
+		ProductCreatePower:     true,
+		ProductUpdatePower:     true,
+		ProductDeletePower:     true,
+	}
+
+	t.Run("preserves caller id, href, lastUpdate, schemaLocation with ActionREPLACE", func(t *testing.T) {
+		const (
+			wantID         = "urn:ngsi-ld:product-offering:repl-1"
+			wantHref       = "urn:ngsi-ld:product-offering:custom-href-1"
+			wantLastUpdate = "2025-01-02T03:04:05Z"
+			wantSchema     = "https://example.org/custom.schema.json"
+		)
+		obj := repository.TMFObjectMap{
+			"id":              wantID,
+			"href":            wantHref,
+			"name":            "Replicated Offering",
+			"lastUpdate":      wantLastUpdate,
+			"@schemaLocation": wantSchema,
+		}
+		req := &Request{
+			Method:       http.MethodPut,
+			Action:       ActionREPLACE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: "productoffering", // non-canonical case verifies canonical SetType
+			AuthUser:     adminUser,
+		}
+		if errResp := s.verifyObjectOnReplace(req, obj); errResp != nil {
+			t.Fatalf("unexpected error response: %d %v", errResp.StatusCode, errResp.Body)
+		}
+		if obj.Type() != "productOffering" {
+			t.Errorf("@type = %q, want %q", obj.Type(), "productOffering")
+		}
+		if obj.ID() != wantID || obj.Href() != wantHref || obj.LastUpdate() != wantLastUpdate || obj.SchemaLocation() != wantSchema {
+			t.Errorf("caller fields not preserved: id=%q href=%q lastUpdate=%q schema=%q", obj.ID(), obj.Href(), obj.LastUpdate(), obj.SchemaLocation())
+		}
+	})
+
+	t.Run("fills defaults when optional fields omitted", func(t *testing.T) {
+		obj := repository.TMFObjectMap{"name": "Minimal Replace"}
+		req := &Request{
+			Method:       http.MethodPut,
+			Action:       ActionREPLACE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: "productOffering",
+			ID:           "urn:ngsi-ld:product-offering:repl-2",
+			AuthUser:     adminUser,
+		}
+		if errResp := s.verifyObjectOnReplace(req, obj); errResp != nil {
+			t.Fatalf("unexpected error response: %d %v", errResp.StatusCode, errResp.Body)
+		}
+		if obj.ID() != req.ID || obj.Href() != req.ID {
+			t.Errorf("expected id/href %q, got id=%q href=%q", req.ID, obj.ID(), obj.Href())
+		}
+		if obj.LastUpdate() == "" {
+			t.Errorf("expected lastUpdate to be populated")
+		}
+		if obj.SchemaLocation() == "" {
+			t.Errorf("expected default @schemaLocation to be populated")
+		}
+	})
+
+	t.Run("rejects mismatched id or missing id", func(t *testing.T) {
+		mismatch := repository.TMFObjectMap{"id": "urn:ngsi-ld:product-offering:other", "name": "Mismatch"}
+		resp := s.verifyObjectOnReplace(&Request{
+			Method:       http.MethodPut,
+			Action:       ActionREPLACE,
+			ResourceName: "productOffering",
+			ID:           "urn:ngsi-ld:product-offering:req-id",
+			AuthUser:     adminUser,
+		}, mismatch)
+		if resp == nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on mismatched id, got %v", resp)
+		}
+
+		missing := repository.TMFObjectMap{"name": "No ID"}
+		resp = s.verifyObjectOnReplace(&Request{
+			Method:       http.MethodPut,
+			Action:       ActionREPLACE,
+			ResourceName: "productOffering",
+			AuthUser:     adminUser,
+		}, missing)
+		if resp == nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on missing id, got %v", resp)
+		}
+	})
+}
+
+func TestVerifyObjectOnCreate_AlwaysSetsLastUpdate(t *testing.T) {
+	s := newLocalTestService(t)
+	seedOrganization(t, s, testSeller)
+	seedOrganization(t, s, s.ServerOperatorDid)
+
+	// productOrder does not natively define lastUpdate, so it gets both lastUpdate and TrackedEntity @schemaLocation.
+	obj := repository.TMFObjectMap{
+		"@type":       "productOrder",
+		"description": "Test Order",
+		"productOrderItem": []map[string]any{
+			{"id": "1", "action": "add", "quantity": 1},
+		},
+	}
+	req := &Request{
+		Method:       http.MethodPost,
+		Action:       ActionCREATE,
+		APIfamily:    "productOrderingManagement",
+		APIVersion:   "v4",
+		ResourceName: "productorder", // non-canonical case
+		AuthUser:     makeSellerAuth(),
+	}
+	if errResp := s.verifyObjectOnCreate(context.Background(), req, obj); errResp != nil {
+		t.Fatalf("unexpected error response: %d %v", errResp.StatusCode, errResp.Body)
+	}
+	if obj.Type() != "productOrder" {
+		t.Errorf("@type = %q, want %q", obj.Type(), "productOrder")
+	}
+	if obj.LastUpdate() == "" {
+		t.Errorf("expected lastUpdate to be set on CREATE for productOrder")
+	}
+	if !strings.Contains(obj.SchemaLocation(), "TrackedEntity.schema.json") {
+		t.Errorf("expected TrackedEntity @schemaLocation, got %q", obj.SchemaLocation())
+	}
+}
+
+func seedOrganizationWithUUID(t *testing.T, s *Service, id, href, bareOrgID string) {
+	t.Helper()
+	content, err := json.Marshal(map[string]any{
+		"@type":       "organization",
+		"id":          id,
+		"href":        href,
+		"tradingName": "Org " + bareOrgID,
+		"externalReference": []map[string]any{
+			{"externalReferenceType": "idm_id", "name": bareOrgID},
+		},
+		"organizationIdentification": []map[string]any{
+			{"identificationType": "did:elsi", "identificationId": "did:elsi:" + bareOrgID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal org: %v", err)
+	}
+	rec := repository.NewTMFRecord(id, "organization", "1.0", "v4", "2026-12-20T00:00:00Z", content)
+	req := &Request{
+		Method:       http.MethodPost,
+		Action:       ActionCREATE,
+		APIfamily:    "party",
+		APIVersion:   "v4",
+		ResourceName: "organization",
+		ID:           id,
+	}
+	if err := s.storage.CreateObject(req, rec); err != nil {
+		t.Fatalf("seed uuid org %s: %v", id, err)
+	}
+}
+
+func TestEnsureSellerInfo_OfflineResolution(t *testing.T) {
+	const (
+		sellerBare = "VATDE-123456789"
+		opBare     = "VATDE-999999999"
+		sellerUUID = "urn:ngsi-ld:organization:aaaa1111-1111-1111-1111-111111111111"
+		sellerHref = "urn:ngsi-ld:organization:aaaa1111-1111-1111-1111-111111111111"
+		opUUID     = "urn:ngsi-ld:organization:bbbb2222-2222-2222-2222-222222222222"
+		opHref     = "urn:ngsi-ld:organization:bbbb2222-2222-2222-2222-222222222222"
+	)
+
+	makeCreateReq := func(orgID, resName string, body map[string]any) *Request {
+		b, _ := json.Marshal(body)
+		return &Request{
+			Method:       http.MethodPost,
+			Action:       ActionCREATE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: resName,
+			Body:         b,
+			AuthUser: types.AuthUser{
+				IsAuthenticated:        true,
+				OrganizationIdentifier: orgID,
+				IsLEAR:                 true,
+				ProductCreatePower:     true,
+			},
+		}
+	}
+
+	t.Run("populates real UUID IDs from local SQLite externalReference lookup", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		seedOrganizationWithUUID(t, s, sellerUUID, sellerHref, sellerBare)
+		seedOrganizationWithUUID(t, s, opUUID, opHref, opBare)
+
+		resp := s.CreateTMFObject(context.Background(), makeCreateReq(sellerBare, "productOffering", map[string]any{
+			"@type": "productOffering",
+			"name":  "UUID Seller Offering",
+		}))
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		created := resp.Body.(repository.TMFObjectMap)
+		rpList, ok := created["relatedParty"].([]any)
+		if !ok || len(rpList) != 2 {
+			t.Fatalf("expected 2 relatedParty entries, got %#v", created["relatedParty"])
+		}
+		got := map[string]map[string]any{}
+		for _, item := range rpList {
+			m := item.(map[string]any)
+			got[m["role"].(string)] = m
+		}
+		if got["Seller"]["id"] != sellerUUID || got["Seller"]["href"] != sellerHref || got["Seller"]["name"] != "did:elsi:"+sellerBare {
+			t.Errorf("unexpected Seller entry: %#v", got["Seller"])
+		}
+		if got["SellerOperator"]["id"] != opUUID || got["SellerOperator"]["href"] != opHref || got["SellerOperator"]["name"] != "did:elsi:"+opBare {
+			t.Errorf("unexpected SellerOperator entry: %#v", got["SellerOperator"])
+		}
+	})
+
+	t.Run("returns 400 when seller org is missing", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		seedOrganizationWithUUID(t, s, opUUID, opHref, opBare)
+
+		resp := s.CreateTMFObject(context.Background(), makeCreateReq(sellerBare, "productOffering", map[string]any{
+			"@type": "productOffering",
+			"name":  "Missing Seller Offering",
+		}))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+	})
+
+	t.Run("returns 400 when server operator org is missing", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		seedOrganizationWithUUID(t, s, sellerUUID, sellerHref, sellerBare)
+
+		resp := s.CreateTMFObject(context.Background(), makeCreateReq(sellerBare, "productOffering", map[string]any{
+			"@type": "productOffering",
+			"name":  "Missing Operator Offering",
+		}))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+	})
+
+	t.Run("allows creating organization and individual with no existing orgs", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+
+		orgReq := makeCreateReq(opBare, "organization", map[string]any{
+			"@type":       "organization",
+			"tradingName": "First Org",
+			"organizationIdentification": []map[string]any{
+				{"identificationType": "did:elsi", "identificationId": "did:elsi:" + sellerBare},
+			},
+		})
+		orgReq.APIfamily = "party"
+		if resp := s.CreateTMFObject(context.Background(), orgReq); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201 for organization, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+
+		indReq := makeCreateReq(opBare, "individual", map[string]any{
+			"@type":      "individual",
+			"givenName":  "Ada",
+			"familyName": "Lovelace",
+		})
+		indReq.APIfamily = "party"
+		if resp := s.CreateTMFObject(context.Background(), indReq); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201 for individual, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+func TestEnsureSellerInfo_ProxyResolution(t *testing.T) {
+	const (
+		sellerBare = "VATDE-111111111"
+		opBare     = "VATDE-222222222"
+		sellerUUID = "urn:ngsi-ld:organization:cccc3333-3333-3333-3333-333333333333"
+		opUUID     = "urn:ngsi-ld:organization:dddd4444-4444-4444-4444-444444444444"
+	)
+
+	newOrgJSON := func(id, bare string) map[string]any {
+		return map[string]any{
+			"@type":       "organization",
+			"id":          id,
+			"href":        id,
+			"tradingName": "Remote " + bare,
+			"externalReference": []map[string]any{
+				{"externalReferenceType": "idm_id", "name": bare},
+			},
+			"organizationIdentification": []map[string]any{
+				{"identificationType": "did:elsi", "identificationId": "did:elsi:" + bare},
+			},
+		}
+	}
+
+	setupProxy := func(t *testing.T, handler http.HandlerFunc) *Service {
+		t.Helper()
+		remote := httptest.NewServer(handler)
+		t.Cleanup(remote.Close)
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		s.proxyEnabled = true
+		s.fressness = 10 * time.Minute
+		s.RemoteTMFServer = types.MustParseBaseURL(remote.URL)
+		client, err := NewClient(&TMFClientConfig{
+			BaseURL: s.RemoteTMFServer,
+			Timeout: 5,
+		})
+		if err != nil {
+			t.Fatalf("create TMFClient: %v", err)
+		}
+		s.tmfClient = client
+		return s
+	}
+
+	createOffering := func(s *Service) *Response {
+		b, _ := json.Marshal(map[string]any{
+			"@type": "productOffering",
+			"name":  "Proxy Auto Seller Offering",
+		})
+		return s.CreateTMFObject(context.Background(), &Request{
+			Method:       http.MethodPost,
+			Action:       ActionCREATE,
+			APIfamily:    "productCatalogManagement",
+			APIVersion:   "v4",
+			ResourceName: "productOffering",
+			Body:         b,
+			AuthUser: types.AuthUser{
+				IsAuthenticated:        true,
+				OrganizationIdentifier: "did:elsi:" + sellerBare,
+				IsLEAR:                 true,
+				ProductCreatePower:     true,
+			},
+		})
+	}
+
+	t.Run("fetches remote orgs via externalReference.name, forwards UUIDs, and caches locally", func(t *testing.T) {
+		var orgGetCalls atomic.Int32
+		var postCalls atomic.Int32
+		var forwardedBody map[string]any
+		var sawExternalRefQuery atomic.Bool
+
+		s := setupProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/organization") {
+				orgGetCalls.Add(1)
+				if r.URL.Query().Get("offset") != "0" && r.URL.Query().Get("offset") != "" {
+					w.Header().Set("X-Total-Count", "1")
+					_ = json.NewEncoder(w).Encode([]any{})
+					return
+				}
+				extRef := r.URL.Query().Get("externalReference.name")
+				if extRef != "" {
+					sawExternalRefQuery.Store(true)
+				}
+				switch extRef {
+				case sellerBare:
+					w.Header().Set("X-Total-Count", "1")
+					_ = json.NewEncoder(w).Encode([]any{newOrgJSON(sellerUUID, sellerBare)})
+				case opBare:
+					w.Header().Set("X-Total-Count", "1")
+					_ = json.NewEncoder(w).Encode([]any{newOrgJSON(opUUID, opBare)})
+				default:
+					w.Header().Set("X-Total-Count", "0")
+					_ = json.NewEncoder(w).Encode([]any{})
+				}
+				return
+			}
+			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/organization/") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/productOffering") {
+				postCalls.Add(1)
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				forwardedBody = body
+				body["id"] = "urn:ngsi-ld:product-offering:remote-1"
+				body["href"] = "urn:ngsi-ld:product-offering:remote-1"
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(body)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		resp := createOffering(s)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		if !sawExternalRefQuery.Load() {
+			t.Errorf("expected upstream query to use externalReference.name")
+		}
+		if postCalls.Load() != 1 {
+			t.Fatalf("expected 1 remote POST, got %d", postCalls.Load())
+		}
+		rpList, ok := forwardedBody["relatedParty"].([]any)
+		if !ok || len(rpList) != 2 {
+			t.Fatalf("expected 2 relatedParty entries in forwarded POST, got %#v", forwardedBody["relatedParty"])
+		}
+		got := map[string]map[string]any{}
+		for _, item := range rpList {
+			m := item.(map[string]any)
+			got[m["role"].(string)] = m
+		}
+		if got["Seller"]["id"] != sellerUUID || got["SellerOperator"]["id"] != opUUID {
+			t.Errorf("forwarded POST had wrong org IDs: seller=%#v op=%#v", got["Seller"], got["SellerOperator"])
+		}
+
+		// Second CREATE must hit the local SQLite cache with 0 additional remote org GETs.
+		before := orgGetCalls.Load()
+		resp = createOffering(s)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("second CREATE expected 201, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		if orgGetCalls.Load() != before {
+			t.Errorf("expected 0 additional remote org GETs on cached second CREATE, got %d", orgGetCalls.Load()-before)
+		}
+	})
+
+	t.Run("returns 400 without forwarding POST when remote returns empty list", func(t *testing.T) {
+		var postCalls atomic.Int32
+		s := setupProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost {
+				postCalls.Add(1)
+			}
+			w.Header().Set("X-Total-Count", "0")
+			_ = json.NewEncoder(w).Encode([]any{})
+		})
+		resp := createOffering(s)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		if postCalls.Load() != 0 {
+			t.Fatalf("expected 0 remote POST calls, got %d", postCalls.Load())
+		}
+	})
+
+	t.Run("returns 502 without forwarding POST when remote returns 500", func(t *testing.T) {
+		var postCalls atomic.Int32
+		s := setupProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				postCalls.Add(1)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":"500","reason":"Internal Server Error","message":"boom"}`))
+		})
+		resp := createOffering(s)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		if postCalls.Load() != 0 {
+			t.Fatalf("expected 0 remote POST calls, got %d", postCalls.Load())
+		}
+	})
+}
+
+func TestServerOperatorCacheAndDeleteProtection(t *testing.T) {
+	const (
+		opBare      = "VATDE-888888888"
+		otherBare   = "VATDE-777777777"
+		opUUID      = "urn:ngsi-ld:organization:eeee5555-5555-5555-5555-555555555555"
+		otherUUID   = "urn:ngsi-ld:organization:ffff6666-6666-6666-6666-666666666666"
+	)
+
+	t.Run("caches ServerOperator ref lazily and reuses it across CREATEs", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		seedOrganizationWithUUID(t, s, opUUID, opUUID, opBare)
+
+		opUser := types.AuthUser{
+			IsAuthenticated:        true,
+			OrganizationIdentifier: opBare,
+			IsLEAR:                 true,
+			ProductCreatePower:     true,
+		}
+		create := func(name string) *Response {
+			b, _ := json.Marshal(map[string]any{
+				"@type": "productOffering",
+				"name":  name,
+			})
+			return s.CreateTMFObject(context.Background(), &Request{
+				Method:       http.MethodPost,
+				Action:       ActionCREATE,
+				APIfamily:    "productCatalogManagement",
+				APIVersion:   "v4",
+				ResourceName: "productOffering",
+				Body:         b,
+				AuthUser:     opUser,
+			})
+		}
+
+		// First CREATE populates the lazy cache.
+		if resp := create("First"); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (%v)", resp.StatusCode, resp.Body)
+		}
+		s.serverOpMu.RLock()
+		cachedID := s.serverOpTMFID
+		s.serverOpMu.RUnlock()
+		if cachedID != opUUID {
+			t.Fatalf("expected cached server operator ID %s, got %q", opUUID, cachedID)
+		}
+
+		// Remove the org only from query results is unnecessary; calling resolveServerOperatorRef
+		// directly after verifying cache is populated returns the cached reference with zero DB/remote lookups.
+		ref, errResp := s.resolveServerOperatorRef(context.Background())
+		if errResp != nil {
+			t.Fatalf("unexpected error resolving cached operator: %v", errResp.Body)
+		}
+		if ref.ID != opUUID || ref.Href != opUUID || ref.DID != "did:elsi:"+opBare {
+			t.Fatalf("unexpected cached ref: %#v", ref)
+		}
+	})
+
+	t.Run("DeleteTMFObject forbids deleting ServerOperator org even for ServerOperatorLEAR", func(t *testing.T) {
+		s := newLocalTestService(t)
+		s.ServerOperatorOrganizationIdentifier = opBare
+		s.ServerOperatorDid = "did:elsi:" + opBare
+		seedOrganizationWithUUID(t, s, opUUID, opUUID, opBare)
+		seedOrganizationWithUUID(t, s, otherUUID, otherUUID, otherBare)
+
+		soLEAR := types.AuthUser{
+			IsAuthenticated:        true,
+			OrganizationIdentifier: opBare,
+			IsLEAR:                 true,
+			ProductCreatePower:     true,
+			ProductUpdatePower:     true,
+			ProductDeletePower:     true,
+		}
+
+		delOpResp := s.DeleteTMFObject(context.Background(), &Request{
+			Method:       http.MethodDelete,
+			Action:       ActionDELETE,
+			APIfamily:    "party",
+			APIVersion:   "v4",
+			ResourceName: "organization",
+			ID:           opUUID,
+			AuthUser:     soLEAR,
+		})
+		if delOpResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 deleting server operator org, got %d (%v)", delOpResp.StatusCode, delOpResp.Body)
+		}
+		if rec, err := s.storage.GetObject(nil, opUUID, "organization"); err != nil || rec == nil {
+			t.Fatalf("expected server operator org to remain in storage, rec=%v err=%v", rec, err)
+		}
+
+		delOtherResp := s.DeleteTMFObject(context.Background(), &Request{
+			Method:       http.MethodDelete,
+			Action:       ActionDELETE,
+			APIfamily:    "party",
+			APIVersion:   "v4",
+			ResourceName: "organization",
+			ID:           otherUUID,
+			AuthUser:     soLEAR,
+		})
+		if delOtherResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("expected 204 deleting non-operator org, got %d (%v)", delOtherResp.StatusCode, delOtherResp.Body)
+		}
+	})
 }

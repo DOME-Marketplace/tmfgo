@@ -162,11 +162,6 @@ func (svc *Service) evalCreatePolicy(req *Request, obj repo.TMFObjectMap) (strin
 		}
 	}
 
-	// On CREATE, auto-populate missing Seller/SellerOperator info
-	if err := svc.ensureSellerInfoOnCreate(req, obj); err != nil {
-		return "", err
-	}
-
 	objSeller, objSellerOperator, _ := obj.GetSellerInfo("")
 	objBuyer, objBuyerOperator, _ := obj.GetBuyerInfo("")
 
@@ -345,11 +340,60 @@ func (svc *Service) evalUpdatePolicy(req *Request, obj repo.TMFObjectMap) (strin
 	return "", errl.Errorf("operator for caller's role does not match server operator %s", svc.ServerOperatorDid)
 }
 
+func (svc *Service) isServerOperatorOrganization(obj repo.TMFObjectMap) bool {
+	if !obj.IsOrganization() {
+		return false
+	}
+
+	opID := svc.ServerOperatorOrganizationIdentifier
+	if opID == "" {
+		opID = svc.ServerOperatorDid
+	}
+	if opID == "" {
+		return false
+	}
+
+	objID := obj.ID()
+	svc.serverOpMu.RLock()
+	cachedID := svc.serverOpTMFID
+	svc.serverOpMu.RUnlock()
+	if cachedID != "" && objID == cachedID {
+		return true
+	}
+
+	for _, item := range jpath.GetList(obj, "externalReference") {
+		if m, ok := item.(map[string]any); ok {
+			if name, ok := m["name"].(string); ok && repo.SameOrganizations(name, opID) {
+				return true
+			}
+		}
+	}
+
+	for _, item := range jpath.GetList(obj, "organizationIdentification") {
+		if m, ok := item.(map[string]any); ok {
+			if idVal, ok := m["identificationId"].(string); ok && repo.SameOrganizations(idVal, opID) {
+				return true
+			}
+		}
+	}
+
+	if strings.HasPrefix(objID, "urn:ngsi-ld:organization:") && repo.SameOrganizations(strings.TrimPrefix(objID, "urn:ngsi-ld:organization:"), opID) {
+		return true
+	}
+
+	return false
+}
+
 // DELETE policy implementation matching hardcodedPolicies.md
 func (svc *Service) evalDeletePolicy(req *Request, obj repo.TMFObjectMap) (string, error) {
 	caller := req.AuthUser
 	if !caller.IsAuthenticated {
 		return "", errl.Errorf("user not authenticated")
+	}
+
+	// The configured ServerOperator organization must always exist and cannot be deleted.
+	if svc.isServerOperatorOrganization(obj) {
+		return "", errl.Errorf("cannot delete server operator organization")
 	}
 
 	// Superuser Exception
@@ -458,22 +502,6 @@ func getIndividualIssuingAuthority(obj repo.TMFObjectMap) string {
 		}
 	}
 	return ""
-}
-
-// Auto-assign Seller info if omitted on CREATE.
-func (svc *Service) ensureSellerInfoOnCreate(req *Request, obj repo.TMFObjectMap) error {
-	if isSpecialObject(obj) {
-		return nil
-	}
-	objSeller, _, _ := obj.GetSellerInfo("")
-	if objSeller != "" {
-		return nil
-	}
-	caller := req.AuthUser
-	if err := obj.SetSellerInfo(svc.ServerOperatorDid, caller.OrganizationIdentifier, "v4"); err != nil {
-		return errl.Errorf("error setting seller info: %w", err)
-	}
-	return nil
 }
 
 // userPolicies constructs the policy input for a PDP (policy decision point)

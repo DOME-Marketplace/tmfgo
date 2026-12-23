@@ -107,6 +107,10 @@ type Service struct {
 	ProductUpdatePower types.OnePower
 	ProductDeletePower types.OnePower
 
+	// Lazily cached ServerOperator Organization TMF ID (never evicted; operator org cannot be deleted).
+	serverOpMu    sync.RWMutex
+	serverOpTMFID string
+
 	// Tracks which public resources have completed at least one RetrieveAll sync.
 	syncedMu        sync.RWMutex
 	syncedResources map[string]bool

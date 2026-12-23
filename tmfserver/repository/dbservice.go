@@ -554,6 +554,11 @@ func (repo *DBService) ListObjects(req *types.Request, filter ObjectFilter) ([]T
 
 		}
 
+		// When limit=0, we only needed the first row to read totalCount from COUNT(*) OVER().
+		if limit == 0 {
+			break
+		}
+
 		// Callback to the caller for filtering/ammendment of the object
 		if filter != nil && !filter(&obj) {
 			// The callback said that we should not include this object
@@ -569,7 +574,7 @@ func (repo *DBService) ListObjects(req *types.Request, filter ObjectFilter) ([]T
 		// Now we add the object to the result array and check if we reached the limit as specified by the user
 		objs = append(objs, obj)
 
-		if len(objs) >= limit {
+		if limit >= 0 && len(objs) >= limit {
 			break
 		}
 

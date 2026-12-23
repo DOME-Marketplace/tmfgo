@@ -783,10 +783,9 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 
 	// 1. checkAuth=false with empty AccessToken: no Authorization header, returns object, no QueryParams mutation.
 	qp := url.Values{
-		"fields":     {"name"},
-		"offset":     {"0"},
-		"limit":      {"10"},
-		"diagnostic": {"true"},
+		"fields": {"name"},
+		"offset": {"0"},
+		"limit":  {"10"},
 	}
 	reqNoToken := &Request{
 		Method:       http.MethodGet,
@@ -797,7 +796,7 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 		QueryParams:  qp,
 	}
 
-	objs, headers, _, err := svc.listRemoteObjects(context.Background(), reqNoToken, 10, 0, nil, false)
+	objs, headers, _, err := svc.listRemoteObjects(context.Background(), reqNoToken, false)
 	if err != nil {
 		t.Fatalf("listRemoteObjects(checkAuth=false) failed: %v", err)
 	}
@@ -807,10 +806,10 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 	if gotAuthHeader != "" {
 		t.Errorf("expected empty Authorization header when AccessToken is empty, got %q", gotAuthHeader)
 	}
-	if gotQuery.Has("fields") || gotQuery.Has("diagnostic") {
-		t.Errorf("expected fields and diagnostic stripped upstream, got query=%v", gotQuery)
+	if gotQuery.Has("fields") {
+		t.Errorf("expected fields stripped upstream, got query=%v", gotQuery)
 	}
-	if !qp.Has("fields") || !qp.Has("offset") || !qp.Has("limit") || !qp.Has("diagnostic") {
+	if !qp.Has("fields") || !qp.Has("offset") || !qp.Has("limit") {
 		t.Errorf("req.QueryParams was mutated: %v", qp)
 	}
 
@@ -830,7 +829,7 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 		},
 	}
 
-	objs, headers, diags, err := svc.listRemoteObjects(context.Background(), reqWithToken, 10, 0, nil, true)
+	objs, headers, _, err = svc.listRemoteObjects(context.Background(), reqWithToken, true)
 	if err != nil {
 		t.Fatalf("listRemoteObjects(checkAuth=true) failed: %v", err)
 	}
@@ -839,9 +838,6 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 	}
 	if len(objs) != 0 || headers["X-Result-Count"] != "0" {
 		t.Fatalf("expected 0 authorized objects for foreign user, got len=%d headers=%v", len(objs), headers)
-	}
-	if len(diags) != 1 || len(diags[0].Errors) == 0 || diags[0].Errors[0].Code != "NOT_AUTHORIZED" {
-		t.Errorf("expected NOT_AUTHORIZED diagnostic, got %+v", diags)
 	}
 }
 
@@ -927,24 +923,7 @@ func TestListTMFObjects_ProxyRetrieveLocalFirst(t *testing.T) {
 		t.Fatalf("unexpected synced public LIST body: %+v", list)
 	}
 
-	// 3. Public resource AFTER sync WITH ?diagnostic=true -> calls remote.
-	callsBefore = remoteCalls.Load()
-	resp = svc.ListTMFObjects(context.Background(), &Request{
-		Method:       http.MethodGet,
-		Action:       ActionLIST,
-		APIfamily:    "productCatalogManagement",
-		APIVersion:   "v4",
-		ResourceName: "productOffering",
-		QueryParams:  url.Values{"diagnostic": {"true"}},
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("diagnostic public LIST expected 200, got %d (%v)", resp.StatusCode, resp.Body)
-	}
-	if remoteCalls.Load() <= callsBefore {
-		t.Fatalf("expected remote call for ?diagnostic=true even after sync")
-	}
-
-	// 4. Non-public resource -> always calls remote even with RetrieveLocalFirst=true and synced flag.
+	// 3. Non-public resource -> always calls remote even with RetrieveLocalFirst=true and synced flag.
 	svc.markResourceSynced("productOrder")
 	callsBefore = remoteCalls.Load()
 	resp = svc.ListTMFObjects(context.Background(), &Request{
@@ -969,5 +948,128 @@ func TestListTMFObjects_ProxyRetrieveLocalFirst(t *testing.T) {
 	list = resp.Body.([]repository.TMFObjectMap)
 	if len(list) != 1 || list[0].ID() != "urn:ngsi-ld:product-order:priv-1" {
 		t.Fatalf("unexpected non-public LIST body: %+v", list)
+	}
+}
+
+func TestListRemoteObjects_NoLimitFetchesAllPages(t *testing.T) {
+	page1 := `[
+		{"id":"urn:ngsi-ld:product-offering:1","href":"urn:ngsi-ld:product-offering:1","@type":"productOffering","name":"O1","lifecycleStatus":"Launched","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:S1","name":"did:elsi:S1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:OP","name":"did:elsi:OP","role":"SellerOperator","@referredType":"Organization"}]},
+		{"id":"urn:ngsi-ld:product-offering:2","href":"urn:ngsi-ld:product-offering:2","@type":"productOffering","name":"O2","lifecycleStatus":"Launched","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:S1","name":"did:elsi:S1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:OP","name":"did:elsi:OP","role":"SellerOperator","@referredType":"Organization"}]}
+	]`
+	page2 := `[
+		{"id":"urn:ngsi-ld:product-offering:3","href":"urn:ngsi-ld:product-offering:3","@type":"productOffering","name":"O3","lifecycleStatus":"Launched","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:S1","name":"did:elsi:S1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:OP","name":"did:elsi:OP","role":"SellerOperator","@referredType":"Organization"}]}
+	]`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Total-Count", "3")
+		w.WriteHeader(http.StatusOK)
+		switch r.URL.Query().Get("offset") {
+		case "0":
+			_, _ = w.Write([]byte(page1))
+		case "2":
+			_, _ = w.Write([]byte(page2))
+		default:
+			_, _ = w.Write([]byte("[]"))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(&TMFClientConfig{
+		BaseURL:  types.MustParseBaseURL(srv.URL),
+		Timeout:  5,
+		PageSize: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	svc := newLocalTestService(t)
+	svc.proxyEnabled = true
+	svc.tmfClient = client
+
+	objs, headers, _, err := svc.listRemoteObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{"limit": {"-1"}},
+	}, false)
+	if err != nil {
+		t.Fatalf("listRemoteObjects(limit=-1) failed: %v", err)
+	}
+	if len(objs) != 3 || headers["X-Result-Count"] != "3" || headers["X-Total-Count"] != "3" {
+		t.Fatalf("expected all 3 objects across pages, got len=%d headers=%v", len(objs), headers)
+	}
+}
+
+func TestListTMFObjects_RejectsNegativePagination(t *testing.T) {
+	for _, proxyEnabled := range []bool{false, true} {
+		modeName := "local"
+		if proxyEnabled {
+			modeName = "proxy"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			svc := newLocalTestService(t)
+			svc.proxyEnabled = proxyEnabled
+
+			for _, qp := range []url.Values{
+				{"limit": {"-1"}},
+				{"limit": {"-5"}},
+				{"offset": {"-1"}},
+			} {
+				resp := svc.ListTMFObjects(context.Background(), &Request{
+					Method:       http.MethodGet,
+					Action:       ActionLIST,
+					APIfamily:    "productCatalogManagement",
+					APIVersion:   "v4",
+					ResourceName: "productOffering",
+					QueryParams:  qp,
+				})
+				if resp.StatusCode != http.StatusBadRequest {
+					t.Fatalf("mode=%s query=%v expected 400, got %d (%v)", modeName, qp, resp.StatusCode, resp.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestListTMFObjects_LimitZeroReturnsTotalCount(t *testing.T) {
+	svc := newLocalTestService(t)
+	for _, id := range []string{"urn:ngsi-ld:product-offering:lz-1", "urn:ngsi-ld:product-offering:lz-2"} {
+		rec := repository.NewTMFRecord(
+			id,
+			"productOffering",
+			"1.0",
+			"v4",
+			"2026-12-20T00:00:00Z",
+			[]byte(`{"id":"`+id+`","href":"`+id+`","@type":"productOffering","lifecycleStatus":"Launched"}`),
+		)
+		if err := svc.storage.CreateObject(&Request{ResourceName: "productOffering"}, rec); err != nil {
+			t.Fatalf("seed object %s: %v", id, err)
+		}
+	}
+
+	resp := svc.ListTMFObjects(context.Background(), &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{"limit": {"0"}},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%v)", resp.StatusCode, resp.Body)
+	}
+	list := resp.Body.([]repository.TMFObjectMap)
+	if len(list) != 0 {
+		t.Fatalf("expected 0 objects, got %d", len(list))
+	}
+	if resp.Headers["X-Result-Count"] != "0" {
+		t.Errorf("expected X-Result-Count=0, got %q", resp.Headers["X-Result-Count"])
+	}
+	if resp.Headers["X-Total-Count"] != "2" {
+		t.Errorf("expected X-Total-Count=2, got %q", resp.Headers["X-Total-Count"])
 	}
 }

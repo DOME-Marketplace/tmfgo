@@ -22,10 +22,6 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 		return ErrorResponsef(http.StatusBadRequest, "resource type %s not supported", req.ResourceName)
 	}
 
-	// Check if the user wants diagnostic information, which is specified in the query string as '?diagnostic=true'
-	// This is not standard TMF, we use it to report on quality of data
-	diagnostic := req.QueryParams.Has("diagnostic")
-
 	// If the user is not authenticated, and the resource is public,add the "lifecycleStatus=Launched" filter
 	if !req.AuthUser.IsAuthenticated {
 		if !resDef.Public {
@@ -46,15 +42,12 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 	if err != nil {
 		return ErrorResponsef(http.StatusBadRequest, "failed to parse pagination parameters: %w", err)
 	}
-
-	// If the user specified explicitly limit=0, return an empty list. This may be used to test the API without returning all the objects.
-	if userLimit == 0 {
-		return &Response{StatusCode: http.StatusOK, Body: []repo.TMFObjectMap{}}
+	if userLimit < 0 {
+		return ErrorResponsef(http.StatusBadRequest, "limit must be non-negative")
 	}
-
-	// Parse field selection parameters, which are the fields to be returned in the response.
-	fieldsParam, _ := req.QueryParams["fields"]
-	fieldSet := svc.parseFieldsParam(fieldsParam)
+	if userOffset < 0 {
+		return ErrorResponsef(http.StatusBadRequest, "offset must be non-negative")
+	}
 
 	var responseData []repo.TMFObjectMap
 	var responseHeaders map[string]string
@@ -63,11 +56,11 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 	// Retrieve objects (Remote or Local)
 	if svc.proxyEnabled {
 		// Only serve directly from local SQLite when RetrieveLocalFirst is enabled,
-		// the resource is public (RetrieveAll only syncs public resources), diagnostic
-		// mode is not requested, and at least one sync pass has completed for it.
-		if svc.Features.RetrieveLocalFirst && resDef.Public && !diagnostic && svc.isResourceSynced(resDef.Name) {
+		// the resource is public (RetrieveAll only syncs public resources), and at
+		// least one sync pass has completed for it.
+		if svc.Features.RetrieveLocalFirst && resDef.Public && svc.isResourceSynced(resDef.Name) {
 
-			responseData, responseHeaders, errorResponse = svc.listLocalObjects(req, userLimit, userOffset, fieldSet)
+			responseData, responseHeaders, errorResponse = svc.listLocalObjects(req)
 			if errorResponse != nil {
 				return errorResponse
 			}
@@ -75,19 +68,15 @@ func (svc *Service) ListTMFObjects(ctx context.Context, req *Request) *Response 
 		} else {
 
 			var err error
-			var diagnosticObjects []repo.ValidationResult
-			responseData, responseHeaders, diagnosticObjects, err = svc.listRemoteObjects(ctx, req, userLimit, userOffset, fieldSet, true)
+			responseData, responseHeaders, _, err = svc.listRemoteObjects(ctx, req, true)
 			if err != nil {
 				return ErrorResponsef(http.StatusInternalServerError, "failed to proxy request: %w", err)
-			}
-			if diagnostic && len(diagnosticObjects) > 0 {
-				return &Response{StatusCode: http.StatusOK, Headers: responseHeaders, Body: diagnosticObjects}
 			}
 
 		}
 
 	} else {
-		responseData, responseHeaders, errorResponse = svc.listLocalObjects(req, userLimit, userOffset, fieldSet)
+		responseData, responseHeaders, errorResponse = svc.listLocalObjects(req)
 		if errorResponse != nil {
 			return errorResponse
 		}

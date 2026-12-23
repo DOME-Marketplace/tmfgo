@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -117,7 +118,7 @@ func (svc *Service) parseFieldsParam(fields []string) map[string]bool {
 		return nil
 	}
 
-	// Even if the user does not specify any fields, we need to return the following fields
+	// Minimum set of fields that we will return, even if "none" is specified
 	fieldSet := map[string]bool{
 		"id":              true,
 		"href":            true,
@@ -139,199 +140,297 @@ func (svc *Service) parseFieldsParam(fields []string) map[string]bool {
 	return fieldSet
 }
 
-// verifyObjectOnCreate handles the validation of TMF metadata fields.
-// We verify that the object includes the required fields as per TM Forum specs,
-// and also the ones that are mandatory in our implementation.
-// Note that we are lenient on accepting objects, in the sense that we accept objects with more fields than in the
-// TMF specification. This is OK, as it does not compromise consistency of the objects.
-func (svc *Service) verifyObjectOnCreate(ctx context.Context, req *Request, incomingObjMap repo.TMFObjectMap) *Response {
-
-	// Check existence of required fields as per TM Forum specs for this action (CREATE) and this type of object
-	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
-	if actionDefinition == nil {
-		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
+func validateResourceAndAction(resourceName string, action HttpAction, obj repo.TMFObjectMap) (*config.Resource, *config.Action, *Response) {
+	resDef := config.ResourceDefinition(resourceName)
+	if resDef == nil {
+		return nil, nil, ErrorResponsef(http.StatusBadRequest, "resource %s unknown", resourceName)
 	}
-	for _, requiredField := range actionDefinition.Required {
-		if _, ok := incomingObjMap[requiredField]; !ok {
-			return ErrorResponsef(http.StatusBadRequest, "missing required field: %s", requiredField)
+
+	actDef := resDef.ActionDefinition(string(action))
+	if actDef == nil {
+		return nil, nil, ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", action, resDef.Name)
+	}
+
+	for _, requiredField := range actDef.Required {
+		if _, ok := obj[requiredField]; !ok {
+			return nil, nil, ErrorResponsef(http.StatusBadRequest, "missing required field: %s", requiredField)
 		}
 	}
 
-	// Set the @type, even if the user specified it, to make sure it matches the resource name
-	incomingObjMap.SetType(req.ResourceName)
+	return resDef, actDef, nil
+}
 
-	// Create an id if needed.
+func (svc *Service) checkOfferingLaunchPermission(req *Request, resDef *config.Resource, obj repo.TMFObjectMap) *Response {
+	if !svc.Features.OfferingLaunchOnlyByAdmin {
+		return nil
+	}
+	if strings.EqualFold(resDef.Name, config.ProductOffering) && strings.EqualFold(obj.LifecycleStatus(), "Launched") {
+		if !repo.SameOrganizations(req.AuthUser.OrganizationIdentifier, svc.ServerOperatorDid) {
+			return ErrorResponsef(http.StatusForbidden, "offering launch is only allowed by admin")
+		}
+	}
+	return nil
+}
 
-	// If we act as a proxy, the creation of the `id` is done by the remote server.
+func (svc *Service) resolveOrganizationRef(ctx context.Context, orgIdentifier string) (repo.RelatedPartyRef, *Response) {
+	bare := strings.TrimPrefix(strings.TrimSpace(orgIdentifier), "did:elsi:")
+	if bare == "" {
+		return repo.RelatedPartyRef{}, ErrorResponsef(http.StatusBadRequest, "organization identifier is empty")
+	}
+	did := "did:elsi:" + bare
+
+	orgReq := &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "party",
+		APIVersion:   "v4",
+		ResourceName: config.Organization,
+		QueryParams:  url.Values{"externalReference.name": {bare}, "limit": {"1"}},
+	}
+
+	objs, _, errResp := svc.listLocalObjects(orgReq)
+	if errResp != nil {
+		return repo.RelatedPartyRef{}, errResp
+	}
+
+	if len(objs) == 0 && svc.proxyEnabled && svc.tmfClient != nil {
+		var err error
+		objs, _, _, err = svc.listRemoteObjects(ctx, orgReq, false)
+		if err != nil {
+			return repo.RelatedPartyRef{}, ErrorResponsef(http.StatusBadGateway, "failed to retrieve organization %s from remote server: %w", did, err)
+		}
+	}
+
+	if len(objs) == 0 || objs[0].ID() == "" {
+		return repo.RelatedPartyRef{}, ErrorResponsef(http.StatusBadRequest, "organization %s does not exist", did)
+	}
+
+	id := objs[0].ID()
+	href := objs[0].Href()
+	if href == "" {
+		href = id
+	}
+	return repo.RelatedPartyRef{ID: id, Href: href, DID: did}, nil
+}
+
+func (svc *Service) resolveServerOperatorRef(ctx context.Context) (repo.RelatedPartyRef, *Response) {
+	svc.serverOpMu.RLock()
+	id := svc.serverOpTMFID
+	svc.serverOpMu.RUnlock()
+	if id != "" {
+		did := svc.ServerOperatorDid
+		if did == "" {
+			did = svc.ServerOperatorOrganizationIdentifier
+		}
+		if did != "" && !strings.HasPrefix(did, "did:elsi:") {
+			did = "did:elsi:" + did
+		}
+		return repo.RelatedPartyRef{ID: id, Href: id, DID: did}, nil
+	}
+
+	ref, errResp := svc.resolveOrganizationRef(ctx, svc.ServerOperatorOrganizationIdentifier)
+	if errResp != nil {
+		return repo.RelatedPartyRef{}, errResp
+	}
+
+	svc.serverOpMu.Lock()
+	svc.serverOpTMFID = ref.ID
+	svc.serverOpMu.Unlock()
+
+	return ref, nil
+}
+
+func (svc *Service) ensureSellerInfo(ctx context.Context, sellerOrgID string, obj repo.TMFObjectMap) *Response {
+	if obj.IsOrganization() || obj.IsIndividual() {
+		return nil
+	}
+
+	// Return if both Seller & SellerOperator provided, we will verify later that they exist
+	objSeller, objSellerOperator, _ := obj.GetSellerInfo("v4")
+	if objSeller != "" && objSellerOperator != "" {
+		return nil
+	}
+
+	var (
+		sellerRef   repo.RelatedPartyRef
+		serverOpRef repo.RelatedPartyRef
+		errResp     *Response
+	)
+	if repo.SameOrganizations(sellerOrgID, svc.ServerOperatorOrganizationIdentifier) {
+		serverOpRef, errResp = svc.resolveServerOperatorRef(ctx)
+		if errResp != nil {
+			return errResp
+		}
+		sellerRef = serverOpRef
+	} else {
+		sellerRef, errResp = svc.resolveOrganizationRef(ctx, sellerOrgID)
+		if errResp != nil {
+			return errResp
+		}
+		serverOpRef, errResp = svc.resolveServerOperatorRef(ctx)
+		if errResp != nil {
+			return errResp
+		}
+	}
+
+	if err := obj.SetSellerInfoWithRefs(serverOpRef, sellerRef, "v4"); err != nil {
+		return ErrorResponsef(http.StatusInternalServerError, "failed to set default seller info: %w", err)
+	}
+	return nil
+}
+
+// verifyObjectOnCreate validates and enriches a TMF object for POST/CREATE requests.
+// It runs in three phases:
+//  1. Local validation (fail-fast, no I/O)
+//  2. Metadata normalization & enrichment
+//  3. External/DB reference verification
+func (svc *Service) verifyObjectOnCreate(ctx context.Context, req *Request, incomingObjMap repo.TMFObjectMap) *Response {
+	// --- Phase 1: Local validation ---
+	resDef, actDef, errResp := validateResourceAndAction(req.ResourceName, req.Action, incomingObjMap)
+	if errResp != nil {
+		return errResp
+	}
+
+	// When proxying, id and href are assigned by the remote server.
 	if svc.proxyEnabled {
-		// id can never be specified by the user
-		id := incomingObjMap.ID()
-		if id != "" {
+		if incomingObjMap.ID() != "" {
 			return ErrorResponsef(http.StatusBadRequest, "id can never be specified by the user")
 		}
-		// href can never be specified by the user
-		href := incomingObjMap.Href()
-		if href != "" {
+		if incomingObjMap.Href() != "" {
 			return ErrorResponsef(http.StatusBadRequest, "href can never be specified by the user")
 		}
 	}
 
-	// Otherwise, we manage directly the database and have to generate the id.
-	if !svc.proxyEnabled {
+	// Validate caller-provided relatedParty / engagedParty entries before auto-populating Seller info.
+	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
+		return ErrorResponsef(http.StatusBadRequest, "%w", err)
+	}
 
+	if errResp := svc.checkOfferingLaunchPermission(req, resDef, incomingObjMap); errResp != nil {
+		return errResp
+	}
+
+	// --- Phase 2: Metadata normalization & enrichment ---
+	incomingObjMap.SetType(resDef.Name)
+
+	offline := !svc.proxyEnabled
+	if offline {
 		var id string
-
-		// If we have to create the id for the new object, the rule is different for Organization objects.
-		// Instead of generating a random identifier, we use the unique official identifier of the organization
 		if incomingObjMap.IsOrganization() {
-
 			identificationId, err := incomingObjMap.ELSIOrganizationIdentification()
 			if err != nil {
 				return ErrorResponsef(http.StatusBadRequest, "organizationIdentification is required in organization object")
 			}
-
-			// Make sure that the identificationId has the prefix "did:elsi:"
 			if !strings.HasPrefix(identificationId, "did:elsi:") {
 				incomingObjMap.SetELSIOrganizationIdentification(identificationId)
 			}
 			id = fmt.Sprintf("urn:ngsi-ld:organization:%s", identificationId)
-
 		} else {
-
-			id = fmt.Sprintf("urn:ngsi-ld:%s:%s", ToKebabCase(req.ResourceName), uuid.NewString())
-
+			id = fmt.Sprintf("urn:ngsi-ld:%s:%s", ToKebabCase(resDef.Name), uuid.NewString())
 		}
-
-		// Set both the id and href fields (required in all TMF objects)
 		incomingObjMap.SetID(id)
 		incomingObjMap.SetHref(id)
-
 	}
 
-	// Validate caller-provided relatedParty / engagedParty entries before auto-populating Seller info.
-	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
-		return ErrorResponsef(http.StatusBadRequest, "%w", err)
+	if errResp := svc.ensureSellerInfo(ctx, req.AuthUser.OrganizationIdentifier, incomingObjMap); errResp != nil {
+		return errResp
 	}
 
-	// Seller info is compulsory in all objects.
-	// As a convenience, we set the Seller info if the user did not specify it.
-	objSeller, objSellerOperator, _ := incomingObjMap.GetSellerInfo("v4")
-	if objSeller == "" || objSellerOperator == "" {
-		// Set default seller info from caller and server operator
-		if err := incomingObjMap.SetSellerInfo(svc.ServerOperatorDid, req.AuthUser.OrganizationIdentifier, "v4"); err != nil {
-			return ErrorResponsef(http.StatusInternalServerError, "failed to set default seller info: %w", err)
+	// Set the lifecycleStatus to the initial one, if the user did not specify it
+	if actDef.HasField("lifecycleStatus") && incomingObjMap.LifecycleStatus() == "" {
+		if baseStatus, ok := LifecycleStatusMandatory[resDef.Name]; ok {
+			incomingObjMap.SetLifecycleStatus(baseStatus)
 		}
 	}
 
-	// Verify that every nested href reference (URN or HTTP(S) URL) exists before proceeding.
-	if errorResponse := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errorResponse != nil {
-		return errorResponse
-	}
+	// Always set authoritative lastUpdate (resources without native lastUpdate get proper @schemaLocation).
+	incomingObjMap.SetLastUpdateNow()
 
-	// Check if the caller is trying to set the lifecycleStatus of a ProductOffering to "Launched",
-	// and it can only be done by the admin.
-	incomingLifecycleStatus := incomingObjMap.LifecycleStatus()
-	if svc.Features.OfferingLaunchOnlyByAdmin {
-		if strings.EqualFold(req.ResourceName, config.ProductOffering) && strings.EqualFold(incomingLifecycleStatus, "Launched") {
-			caller := req.AuthUser
-			if !repo.SameOrganizations(caller.OrganizationIdentifier, svc.ServerOperatorDid) {
-				return ErrorResponsef(http.StatusForbidden, "offering launch is only allowed by admin")
-			}
-		}
-	}
-
-	// TODO: verify if this is needed
-	// If the object requires a lifecycleStatus, add it if not specified by the caller
-	if actionDefinition.HasField("lifecycleStatus") {
-		if baseStatus, ok := LifecycleStatusMandatory[req.ResourceName]; ok {
-			if incomingLifecycleStatus == "" {
-				incomingObjMap.SetLifecycleStatus(baseStatus)
-			}
-		}
-	}
-
-	// Overwrite the lastUpdate and lastModified, even if the user specified them
-	if actionDefinition.HasField("lastUpdate") {
-		incomingObjMap.SetLastUpdateNow()
-	}
-
-	if actionDefinition.HasField("lastModified") {
+	if actDef.HasField("lastModified") {
 		incomingObjMap.SetLastModifiedNow()
 	}
 
-	if actionDefinition.HasField("version") {
-		// Set the version if the user did not specify it
-		if incomingObjMap.Version() == "" {
-			incomingObjMap.SetVersion("0.1")
-		}
+	if actDef.HasField("version") && incomingObjMap.Version() == "" {
+		incomingObjMap.SetVersion("0.1")
 	}
 
-	// Set schemaLocation depending on the type of object, if the user did not specify one
+	// TODO: verify if we need to set the schema unconditionally
 	if incomingObjMap.SchemaLocation() == "" {
-		incomingObjMap.SetDefaultSchemaLocation(actionDefinition)
+		incomingObjMap.SetDefaultSchemaLocation(resDef)
 	}
 
-	// TODO: process the schemalocations to verify the fields specified in it
+	// --- Phase 3: External/DB reference verification ---
+	if errResp := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errResp != nil {
+		return errResp
+	}
 
 	return nil
 }
 
-// REPLACE is called only by an admin, so we perform less verifications
+// verifyObjectOnReplace validates a trusted admin/replication PUT/REPLACE request.
+// It uses the CREATE schema definition (since PUT creates/replaces a full object),
+// preserves caller-supplied fields such as href, lastUpdate, Seller info, and @schemaLocation,
+// and skips offering-launch and nested href existence checks.
 func (svc *Service) verifyObjectOnReplace(req *Request, incomingObjMap repo.TMFObjectMap) *Response {
-
-	// Check existence of required fields as per TM Forum specs for this action (CREATE) and this type of object
-	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
-	if actionDefinition == nil {
-		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
-	}
-	for _, requiredField := range actionDefinition.Required {
-		if _, ok := incomingObjMap[requiredField]; !ok {
-			return ErrorResponsef(http.StatusBadRequest, "missing required field: %s", requiredField)
-		}
+	// --- Phase 1: Local validation ---
+	resDef, _, errResp := validateResourceAndAction(req.ResourceName, ActionCREATE, incomingObjMap)
+	if errResp != nil {
+		return errResp
 	}
 
-	// Set the @type, even if the user specified it, to make sure it matches the resource name
-	incomingObjMap.SetType(req.ResourceName)
+	// If the 'id' was specified both in the URL and inside the body, they MUST be the same
+	bodyID := incomingObjMap.ID()
+	if req.ID != "" && bodyID != "" && bodyID != req.ID {
+		return ErrorResponsef(http.StatusBadRequest, "id in body does not match id in request")
+	}
+	id := req.ID
+	if id == "" {
+		id = bodyID
+	}
+	if id == "" {
+		return ErrorResponsef(http.StatusBadRequest, "id is required for replace")
+	}
 
-	// Set the id and href in the object to what the user provided in the request.
-	incomingObjMap.SetID(req.ID)
-	incomingObjMap.SetHref(req.ID)
-
-	// TODO: verify that the id has the proper format for the given resource
-
-	// Validate caller-provided relatedParty / engagedParty entries before auto-populating Seller info.
 	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
 		return ErrorResponsef(http.StatusBadRequest, "%w", err)
 	}
 
-	// Seller info is compulsory in all objects.
-	// As a convenience, we set the Seller info if the user did not specify it.
+	// --- Phase 2: Metadata normalization (preserving trusted caller fields) ---
+	incomingObjMap.SetType(resDef.Name)
+	incomingObjMap.SetID(id)
+	if incomingObjMap.Href() == "" {
+		incomingObjMap.SetHref(id)
+	}
+
 	objSeller, objSellerOperator, _ := incomingObjMap.GetSellerInfo("v4")
 	if objSeller == "" || objSellerOperator == "" {
-		// Set default seller info from caller and server operator
 		if err := incomingObjMap.SetSellerInfo(svc.ServerOperatorDid, req.AuthUser.OrganizationIdentifier, "v4"); err != nil {
 			return ErrorResponsef(http.StatusInternalServerError, "failed to set default seller info: %w", err)
 		}
 	}
 
-	// lastUpdate is compulsory in all objects. We do not trust the user and overwrite it with the current time.
-	incomingObjMap.SetLastUpdateNow()
+	if incomingObjMap.LastUpdate() == "" {
+		incomingObjMap.SetLastUpdateNow()
+	}
 
-	// Set schemaLocation depending on the type of object, if the user did not specify one
 	if incomingObjMap.SchemaLocation() == "" {
-		incomingObjMap.SetDefaultSchemaLocation(actionDefinition)
+		incomingObjMap.SetDefaultSchemaLocation(resDef)
 	}
 
 	return nil
 }
 
-// verifyObjectOnUpdate handles the validation and updates of metadata fields during an update operation.
+// verifyObjectOnUpdate validates and enriches a TMF object for PATCH/UPDATE requests.
+// It runs in three phases:
+//  1. Local validation (fail-fast, no I/O)
+//  2. Metadata normalization & enrichment
+//  3. External/DB reference verification
 func (svc *Service) verifyObjectOnUpdate(ctx context.Context, req *Request, incomingObjMap repo.TMFObjectMap) *Response {
-
-	// Follow Postel’s Law: be liberal in what you accept, conservative in what you send.
-	// We will not reject the update if the user specifies a field that is not allowed in the incoming object.
-	// However, we should reject the update if the user specifies an invalid field that could cause problems
-	// for the local or remote servers or clients.
+	// --- Phase 1: Local validation ---
+	resDef, actDef, errResp := validateResourceAndAction(req.ResourceName, req.Action, incomingObjMap)
+	if errResp != nil {
+		return errResp
+	}
 
 	// Specifying an id in the body that does not match the one in the request is a hard error.
 	bodyID := incomingObjMap.ID()
@@ -339,56 +438,37 @@ func (svc *Service) verifyObjectOnUpdate(ctx context.Context, req *Request, inco
 		return ErrorResponsef(http.StatusBadRequest, "id in body does not match id in request")
 	}
 
-	// Delete the non-patchable fields that may have been specified in the object: id, href, lastUpdate, @type, @baseType
+	// Strip non-patchable fields. lastUpdate is discarded here so the server sets the authoritative timestamp below.
 	for _, field := range []string{"id", "href", "lastUpdate", "@type", "@baseType"} {
 		if _, ok := incomingObjMap[field]; ok {
 			slog.Warn("non-patchable field", "field", field)
-			// Remove the field from the incoming object
 			delete(incomingObjMap, field)
 		}
 	}
 
-	// Check if the caller is trying to set the lifecycleStatus of a ProductOffering to "Launched"
-	if svc.Features.OfferingLaunchOnlyByAdmin {
-		if strings.EqualFold(req.ResourceName, config.ProductOffering) && strings.EqualFold(incomingObjMap.LifecycleStatus(), "Launched") {
-			caller := req.AuthUser
-			if !repo.SameOrganizations(caller.OrganizationIdentifier, svc.ServerOperatorDid) {
-				return ErrorResponsef(http.StatusForbidden, "offering launch is only allowed by admin")
-			}
-		}
+	if errResp := svc.checkOfferingLaunchPermission(req, resDef, incomingObjMap); errResp != nil {
+		return errResp
 	}
 
-	// Validate caller-provided relatedParty / engagedParty entries before checking/updating Seller info.
 	if err := incomingObjMap.ValidateRelatedPartyEntries(req.APIVersion); err != nil {
 		return ErrorResponsef(http.StatusBadRequest, "%w", err)
 	}
 
-	// Verify the required fields depending on the type of object
-	actionDefinition := config.ActionDefinition(req.ResourceName, string(req.Action))
-	if actionDefinition == nil {
-		return ErrorResponsef(http.StatusBadRequest, "action %s not supported for resource %s", req.Action, req.ResourceName)
-	}
-	for _, requiredField := range actionDefinition.Required {
-		if _, ok := incomingObjMap[requiredField]; !ok {
-			return ErrorResponsef(http.StatusBadRequest, "missing required field: %s", requiredField)
-		}
-	}
-
-	// Verify that every nested href reference (URN or HTTP(S) URL) exists before proceeding.
-	if errorResponse := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errorResponse != nil {
-		return errorResponse
-	}
-
-	if actionDefinition.HasField("lastModified") {
+	// --- Phase 2: Metadata normalization & enrichment ---
+	if actDef.HasField("lastModified") {
 		incomingObjMap.SetLastModifiedNow()
 	}
 
-	// lastUpdate is compulsory in all objects. We do not trust the user and overwrite it with the current time.
+	// Always set authoritative lastUpdate (resources without native lastUpdate get Tracked* @schemaLocation).
 	incomingObjMap.SetLastUpdateNow()
 
-	// Set schemaLocation depending on the type of object, if the user did not specify one
 	if incomingObjMap.SchemaLocation() == "" {
-		incomingObjMap.SetDefaultSchemaLocation(actionDefinition)
+		incomingObjMap.SetDefaultSchemaLocation(resDef)
+	}
+
+	// --- Phase 3: External/DB reference verification ---
+	if errResp := svc.verifyReferencedHrefs(ctx, req, incomingObjMap); errResp != nil {
+		return errResp
 	}
 
 	return nil

@@ -350,6 +350,19 @@ func matchesELSIOrgID(org map[string]any, targetOrgID string) bool {
 	if want == "" {
 		return false
 	}
+	if extRefs, ok := org["externalReference"].([]any); ok {
+		for _, raw := range extRefs {
+			ref, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			nameVal, _ := ref["name"].(string)
+			got := strings.TrimPrefix(strings.TrimSpace(nameVal), "did:elsi:")
+			if got != "" && strings.EqualFold(got, want) {
+				return true
+			}
+		}
+	}
 	identList, ok := org["organizationIdentification"].([]any)
 	if !ok {
 		return false
@@ -373,6 +386,10 @@ func (e *Env) findOrganizationIDByELSI(ctx context.Context, orgID string) (strin
 	did := "did:elsi:" + bare
 
 	queries := []url.Values{
+		{
+			"externalReference.name": {bare},
+			"limit":                  {"100"},
+		},
 		{
 			"organizationIdentification.identificationId": {did},
 			"limit": {"100"},
@@ -448,6 +465,10 @@ func (e *Env) EnsureActorOrganizations(t *testing.T) map[string]string {
 			id, _ := obj["id"].(string)
 			if strings.TrimSpace(id) == "" {
 				t.Fatalf("seeded actor organization %s returned empty id in 201 response: %s", orgID, resp.String())
+			}
+			// ServerOperator organization cannot be deleted; untrack it so LIFO cleanup skips it.
+			if orgID == e.ServerOperatorOrgID {
+				e.Client.Untrack("party", "organization", id)
 			}
 			created[orgID] = id
 			continue

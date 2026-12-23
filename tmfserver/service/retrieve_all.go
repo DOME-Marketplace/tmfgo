@@ -11,6 +11,12 @@ import (
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
 )
 
+// ScheduleRetrieveAll starts a background goroutine that calls RetrieveAll periodically.
+// This is useful for populating the database with TMF objects from the remote server.
+//
+// It uses the following logic to determine when to call RetrieveAll:
+// - If deleteInvalid is true, it will delete any invalid objects it finds.
+// - It will call RetrieveAll at the beginning and every 15 minutes thereafter.
 func (svc *Service) ScheduleRetrieveAll(deleteInvalid bool) {
 	if !svc.proxyEnabled || svc.tmfClient == nil {
 		slog.Debug("skipping ScheduleRetrieveAll: proxy is not enabled")
@@ -29,6 +35,8 @@ func (svc *Service) ScheduleRetrieveAll(deleteInvalid bool) {
 }
 
 // RetrieveAll retrieves all public TMF objects, causing them to be stored locally in the DB.
+// For invalid objects, it prints the errors and the object id.  If deleteInvalid is true, it will also attempt to delete the object.
+// It will skip Categories and Catalogs even if deleteInvalid is true.
 func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 	if !svc.proxyEnabled || svc.tmfClient == nil {
 		return errl.Errorf("proxy is not enabled")
@@ -51,7 +59,7 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 			continue
 		}
 
-		// Create a Request for listing all ProductOfferings
+		// Create a Request object for listing all of the specified resource
 		req := &Request{
 			Method:       "GET",
 			Action:       ActionLIST,
@@ -59,18 +67,14 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 			APIVersion:   "v4",
 			ResourceName: resource.Name,
 			QueryParams: url.Values{
-				"limit": []string{"10000"},
+				"limit": []string{"-1"}, // limit=-1 means no limit
 			},
 		}
 
 		slog.Info("Retrieve All", "resource", resource.Name)
 
-		// Parse pagination parameters
-		userLimit := 10000
-		userOffset := 0
-
-		// Retrieve objects
-		receivedObjects, _, invalidObjects, err := svc.listRemoteObjects(ctx, req, userLimit, userOffset, nil, false)
+		// Retrieve all objects (limit=-1 means no limit)
+		receivedObjects, _, invalidObjects, err := svc.listRemoteObjects(ctx, req, false)
 		if err != nil {
 			slog.Error("Failed to retrieve objects", "error", err, "resource", resource.Name)
 			continue

@@ -119,11 +119,18 @@ func CategoryPayload(name string) map[string]any {
 	}
 }
 
-// OrganizationPayload constructs a valid TMF632 organization creation payload with an ELSI identification.
+// OrganizationPayload constructs a valid TMF632 organization creation payload with an ELSI identification
+// and portable externalReference.name entry.
 func OrganizationPayload(tradingName, elsiOrgID string) map[string]any {
 	return map[string]any{
 		"@type":       "organization",
 		"tradingName": tradingName,
+		"externalReference": []map[string]any{
+			{
+				"externalReferenceType": "idm_id",
+				"name":                  elsiOrgID,
+			},
+		},
 		"organizationIdentification": []map[string]any{
 			{
 				"identificationType": "did:elsi",

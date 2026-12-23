@@ -3,6 +3,8 @@ package repository
 import (
 	"strings"
 	"testing"
+
+	"github.com/DOME-Marketplace/tmfgo/config"
 )
 
 func TestValidateRelatedPartyEntries(t *testing.T) {
@@ -183,4 +185,35 @@ func TestValidateRelatedPartyEntries(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSetDefaultSchemaLocation(t *testing.T) {
+	cases := []struct {
+		name     string
+		resource string
+		want     string
+	}{
+		{"agreement lacks both", "agreement", schemaBothLastUpdateAndRelatedParty},
+		{"productOrder lacks lastUpdate", "productOrder", schemaLastUpdate},
+		{"productOffering lacks relatedParty", "productOffering", schemaRelatedParty},
+		{"productSpecification has both", "productSpecification", ""},
+		{"nil resource is no-op", "", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var res *config.Resource
+			if tc.resource != "" {
+				res = config.ResourceDefinition(tc.resource)
+				if res == nil {
+					t.Fatalf("resource %q not found in config", tc.resource)
+				}
+			}
+			obj := TMFObjectMap{}
+			obj.SetDefaultSchemaLocation(res)
+			if got := obj.SchemaLocation(); got != tc.want {
+				t.Errorf("SetDefaultSchemaLocation(%q) = %q, want %q", tc.resource, got, tc.want)
+			}
+		})
+	}
 }

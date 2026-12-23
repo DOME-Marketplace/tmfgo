@@ -206,7 +206,7 @@ func TMFRecordFromOrganizationAndToken(user *Organization, accessToken map[strin
 		"externalReference": []any{
 			map[string]any{
 				"externalReferenceType": "idm_id",
-				"name":                  user.OrganizationIdentifier,
+				"name":                  strings.TrimPrefix(strings.TrimSpace(user.OrganizationIdentifier), "did:elsi:"),
 			},
 		},
 		"partyCharacteristic": []any{

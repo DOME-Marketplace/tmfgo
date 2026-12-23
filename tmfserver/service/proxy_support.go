@@ -168,8 +168,21 @@ func (svc *Service) updateRemoteOrLocalObject(ctx context.Context, req *Request,
 
 // listRemoteObjects retrieves objects from the remote TMF server, caches valid objects locally,
 // optionally filters them based on authorization (checkAuth), and returns the requested page.
-func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLimit, userOffset int, fieldSet map[string]bool, checkAuth bool) (
+func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, checkAuth bool) (
 	responseObjects []repo.TMFObjectMap, responseHeaders map[string]string, diagnosticObjects []repo.ValidationResult, err error) {
+
+	userLimit, userOffset, err := svc.parsePaginationParams(req)
+	if err != nil {
+		return nil, nil, nil, errl.Errorf("failed to parse pagination parameters: %w", err)
+	}
+	fieldSet := svc.parseFieldsParam(req.QueryParams["fields"])
+
+	if userLimit == 0 {
+		return []repo.TMFObjectMap{}, map[string]string{
+			"X-Result-Count": "0",
+			"X-Total-Count":  "0",
+		}, []repo.ValidationResult{}, nil
+	}
 
 	// Clone query parameters so upstream adjustments never mutate the caller's request.
 	upstreamParams := make(url.Values, len(req.QueryParams))
@@ -181,14 +194,6 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 
 	// Forward the caller's access token only when present (avoids empty "Authorization: Bearer ").
 	upstreamHeaders := readHeaders(req)
-
-	// Check if the user wants diagnostic information, which is specified in the query string as '?diagnostic=true'
-	// This is not standard TMF, we use it to report on quality of data
-	diagnostic := upstreamParams.Has("diagnostic")
-	if diagnostic {
-		// We do not want to forward this to the remote server
-		upstreamParams.Del("diagnostic")
-	}
 
 	responseObjects = make([]repo.TMFObjectMap, 0)
 	diagnosticObjects = make([]repo.ValidationResult, 0)
@@ -233,26 +238,19 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 			// Perform validations on the received object
 			validations := receivedObject.Validate(req.ResourceName)
 
-			// If the object is invalid, add it to the diagnostic objects and continue
+			// If the object is invalid, record its validation result and skip it.
 			if len(validations.Errors) > 0 {
 				invalidObjects++
 				diagnosticObjects = append(diagnosticObjects, validations)
-				if diagnostic {
-					receivedObject["validationErrors"] = validations.Errors
-					responseObjects = append(responseObjects, receivedObject)
-				}
-
 				continue
 			}
 
 			// Save the object in the local database
 			storageObject := receivedObject.ToTMFRecord(req.ResourceName)
 			if err := svc.storage.UpsertObject(req, storageObject); err != nil {
-				if !errors.Is(err, &ErrObjectExists{}) {
-					invalidObjects++
-					slog.Error("error saving object in local database", "error", err)
-					continue
-				}
+				invalidObjects++
+				slog.Error("error saving object in local database", "error", err)
+				continue
 			}
 
 			if checkAuth {
@@ -260,20 +258,6 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 				authorized, err := svc.checkAuthorization(svc.ruleEngine, req, receivedObject)
 				if !authorized {
 					slog.Debug("object not authorized", "id", receivedObject.ID(), "error", err)
-					// Add diagnostic info if not authorized
-					invalidObjects++
-					diagnosticObjects = append(diagnosticObjects, repo.ValidationResult{
-						ObjectID:   receivedObject.ID(),
-						ObjectType: req.ResourceName,
-						Valid:      false,
-						Errors: []repo.ValidationError{
-							{
-								Field:   receivedObject.ID(),
-								Message: fmt.Sprintf("object %s not authorized: %s", receivedObject.ID(), errl.Error(err)),
-								Code:    "NOT_AUTHORIZED",
-							},
-						},
-					})
 					continue
 				}
 			}
@@ -314,14 +298,23 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, userLim
 
 // listLocalObjects retrieves TMF objects from the local database, filters them based on authorization,
 // handles attribute selection, and returns the requested page.
-func (svc *Service) listLocalObjects(req *Request, userLimit, userOffset int, fieldSet map[string]bool) ([]repo.TMFObjectMap, map[string]string, *Response) {
-	// Set the offset and limit for the database query
-	req.QueryParams.Set("offset", strconv.Itoa(userOffset))
-	req.QueryParams.Set("limit", strconv.Itoa(userLimit))
+func (svc *Service) listLocalObjects(req *Request) ([]repo.TMFObjectMap, map[string]string, *Response) {
+	userLimit, userOffset, err := svc.parsePaginationParams(req)
+	if err != nil {
+		return nil, nil, ErrorResponsef(http.StatusBadRequest, "failed to parse pagination parameters: %w", err)
+	}
+	fieldSet := svc.parseFieldsParam(req.QueryParams["fields"])
+
+	// Copy the request and query parameters so setting resolved defaults never mutates the caller's request.
+	dbReq := *req
+	dbReq.QueryParams = make(url.Values, len(req.QueryParams)+2)
+	maps.Copy(dbReq.QueryParams, req.QueryParams)
+	dbReq.QueryParams.Set("offset", strconv.Itoa(userOffset))
+	dbReq.QueryParams.Set("limit", strconv.Itoa(userLimit))
 
 	// storageObjects will contain the objects retrieved from the local database, filtered by access control
 	// They contain all attributes, which will be filtered later
-	storageObjects, total, err := svc.storage.ListObjects(req, func(storageObject *repo.TMFRecord) bool {
+	storageObjects, total, err := svc.storage.ListObjects(&dbReq, func(storageObject *repo.TMFRecord) bool {
 		// Convert to internal object representation
 		objMap, err := storageObject.ToTMFObjectMap()
 		if err != nil {

@@ -3,7 +3,6 @@ package service
 import (
 	"testing"
 
-	"github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
 	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
 	"github.com/DOME-Marketplace/tmfgo/types"
 )
@@ -225,15 +224,16 @@ func TestHardcodedPolicies_Create(t *testing.T) {
 		}
 	}
 
-	// For a seller, specifying the seller info is optional, as it will be filled automatically
+	// Policy evaluation is read-only: Seller info must already be populated before authorization
+	// (verifyObjectOnCreate handles auto-population during CREATE requests).
 	emptySellerObj := makePublicOffering("", "")
 	sellerReq := &Request{Action: ActionCREATE, AuthUser: sellerWithCreatePwr}
-	if _, err := svc.hardcodedPolicies(sellerReq, emptySellerObj); err != nil {
-		t.Errorf("Seller CREATE with omitted Seller info failed: %v", err)
+	if _, err := svc.hardcodedPolicies(sellerReq, emptySellerObj); err == nil {
+		t.Errorf("Seller CREATE with omitted Seller info should fail at policy evaluation")
 	}
 	s, so, _ := emptySellerObj.GetSellerInfo("")
-	if !repository.SameOrganizations(s, testSeller) || !repository.SameOrganizations(so, testServerOperator) {
-		t.Errorf("auto-assign Seller info failed: expected seller=%s so=%s, got seller=%s so=%s", testSeller, testServerOperator, s, so)
+	if s != "" || so != "" {
+		t.Errorf("hardcodedPolicies must not mutate omitted Seller info, got seller=%q so=%q", s, so)
 	}
 
 	// A seller can not create a public offering managed by a different marketplace.
@@ -454,11 +454,17 @@ func TestHardcodedPolicies_Delete(t *testing.T) {
 		t.Errorf("non-ServerOperator DELETE Organization should fail")
 	}
 
-	// ServerOperator can DELETE Category and Organization
+	// ServerOperator can DELETE Category and non-operator Organization
 	if _, err := svc.hardcodedPolicies(soLearReq, catObj); err != nil {
 		t.Errorf("ServerOperator DELETE Category failed: %v", err)
 	}
 	if _, err := svc.hardcodedPolicies(soLearReq, orgObj); err != nil {
 		t.Errorf("ServerOperator DELETE Organization failed: %v", err)
+	}
+
+	// ServerOperator MUST NOT be able to DELETE its own Organization
+	serverOpOrgObj := makeSpecialObject("organization", testServerOperator)
+	if _, err := svc.hardcodedPolicies(soLearReq, serverOpOrgObj); err == nil {
+		t.Errorf("ServerOperator DELETE of its own Organization must fail")
 	}
 }

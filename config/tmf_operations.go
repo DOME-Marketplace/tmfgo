@@ -56,6 +56,10 @@ type Resource struct {
 	fields []string `json:"-"`
 }
 
+func (res *Resource) ActionDefinition(action string) *Action {
+	return res.Actions[action]
+}
+
 func (res *Resource) HasField(field string) bool {
 	return slices.Contains(res.fields, field)
 }

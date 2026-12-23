@@ -813,3 +813,80 @@ func TestGetSummaryOperationLogs(t *testing.T) {
 		t.Errorf("expected 0 logs for page 4, got %d", len(logs))
 	}
 }
+
+func TestListObjects_LimitSemantics(t *testing.T) {
+	repo, cleanup := newTestDBService(t)
+	defer cleanup()
+
+	req := &types.Request{
+		AuthUser: types.AuthUser{
+			OrganizationIdentifier: "org-limit-test",
+		},
+	}
+	for i := 1; i <= 5; i++ {
+		id := "urn:uuid:limit-test-" + string(rune('0'+i))
+		obj := NewTMFRecord(
+			id,
+			"productOffering",
+			"1.0",
+			"v4",
+			"2026-01-01T00:00:00Z",
+			[]byte(`{"id":"`+id+`","@type":"productOffering"}`),
+		)
+		if err := repo.CreateObject(req, obj); err != nil {
+			t.Fatalf("CreateObject failed: %v", err)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		query     url.Values
+		wantCount int
+	}{
+		{"omitted limit returns all", url.Values{}, 5},
+		{"limit=-1 returns all", url.Values{"limit": {"-1"}}, 5},
+		{"limit=2 returns 2", url.Values{"limit": {"2"}}, 2},
+		{"limit=0 returns 0", url.Values{"limit": {"0"}}, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			objs, total, err := repo.ListObjects(&types.Request{
+				ResourceName: "productOffering",
+				QueryParams:  tc.query,
+			}, nil)
+			if err != nil {
+				t.Fatalf("ListObjects failed: %v", err)
+			}
+			if total != 5 {
+				t.Errorf("expected total 5, got %d", total)
+			}
+			if len(objs) != tc.wantCount {
+				t.Errorf("expected %d objects, got %d", tc.wantCount, len(objs))
+			}
+		})
+	}
+
+	t.Run("limit=0 skips filter callback and returns total", func(t *testing.T) {
+		filterCalls := 0
+		objs, total, err := repo.ListObjects(&types.Request{
+			ResourceName: "productOffering",
+			QueryParams:  url.Values{"limit": {"0"}},
+		}, func(_ *TMFRecord) bool {
+			filterCalls++
+			return true
+		})
+		if err != nil {
+			t.Fatalf("ListObjects failed: %v", err)
+		}
+		if filterCalls != 0 {
+			t.Errorf("expected filter callback to be skipped on limit=0, got %d calls", filterCalls)
+		}
+		if total != 5 {
+			t.Errorf("expected total 5, got %d", total)
+		}
+		if len(objs) != 0 {
+			t.Errorf("expected 0 objects, got %d", len(objs))
+		}
+	})
+}
