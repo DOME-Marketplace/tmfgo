@@ -897,14 +897,12 @@ func setSellerInfoV4(tmfObjectMap map[string]any, serverOperator, seller Related
 	sellerEntry := map[string]any{
 		"role":          "Seller",
 		"id":            seller.ID,
-		"href":          seller.Href,
 		"name":          seller.DID,
 		"@referredType": "Organization",
 	}
 	sellerOperatorEntry := map[string]any{
 		"role":          "SellerOperator",
 		"id":            serverOperator.ID,
-		"href":          serverOperator.Href,
 		"name":          serverOperator.DID,
 		"@referredType": "Organization",
 	}

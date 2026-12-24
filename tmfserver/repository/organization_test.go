@@ -84,6 +84,27 @@ func TestELSIOrganizationIdentification(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "did:elsi:VATES-12345678", id)
 	})
+
+	t.Run("does not mutate unprefixed id and skips empty prefix", func(t *testing.T) {
+		entry := map[string]any{
+			"identificationType": elsiIdentificationType,
+			"identificationId":   "VATES-12345678",
+		}
+		obj := TMFObjectMap{
+			"organizationIdentification": []any{
+				map[string]any{
+					"identificationType": elsiIdentificationType,
+					"identificationId":   "did:elsi:",
+				},
+				entry,
+			},
+		}
+
+		id, err := obj.ELSIOrganizationIdentification()
+		require.NoError(t, err)
+		assert.Equal(t, "VATES-12345678", id)
+		assert.Equal(t, "VATES-12345678", entry["identificationId"])
+	})
 }
 
 func TestSetELSIOrganizationIdentification(t *testing.T) {

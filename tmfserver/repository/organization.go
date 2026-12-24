@@ -26,7 +26,7 @@ func (obj TMFObjectMap) ELSIOrganizationIdentification() (string, error) {
 	}
 
 	// Loop the array until we find the entry with the identificationType elsiIdentificationType
-	for i, identification := range organizationIdentificationArray {
+	for _, identification := range organizationIdentificationArray {
 
 		identificationMap, _ := identification.(map[string]any)
 
@@ -42,17 +42,11 @@ func (obj TMFObjectMap) ELSIOrganizationIdentification() (string, error) {
 		}
 
 		identificationId, _ := identificationMap["identificationId"].(string)
-		if identificationId == "" {
+		identificationId = strings.TrimSpace(identificationId)
+		if identificationId == "" || identificationId == "did:elsi:" {
 			// This is an error, but we continue the loop to see if there is another entry
 			slog.Warn("zero length identificationId in organizationIdentification entry", "obj", obj.String())
 			continue
-		}
-
-		// Make sure that the identificationId has the prefix "did:elsi:"
-		if !strings.HasPrefix(identificationId, "did:elsi:") {
-			identificationId = "did:elsi:" + identificationId
-			identificationMap["identificationId"] = identificationId
-			organizationIdentificationArray[i] = identificationMap
 		}
 
 		return identificationId, nil

@@ -323,6 +323,7 @@ func (svc *Service) verifyObjectOnCreate(ctx context.Context, req *Request, inco
 			}
 			if !strings.HasPrefix(identificationId, "did:elsi:") {
 				incomingObjMap.SetELSIOrganizationIdentification(identificationId)
+				identificationId = "did:elsi:" + identificationId
 			}
 			id = fmt.Sprintf("urn:ngsi-ld:organization:%s", identificationId)
 		} else {

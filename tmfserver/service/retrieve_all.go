@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/DOME-Marketplace/tmfgo/config"
 	"github.com/DOME-Marketplace/tmfgo/internal/errl"
+	"github.com/DOME-Marketplace/tmfgo/internal/jpath"
+	repo "github.com/DOME-Marketplace/tmfgo/tmfserver/repository"
 )
 
 // ScheduleRetrieveAll starts a background goroutine that calls RetrieveAll periodically.
@@ -79,6 +83,7 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 			slog.Error("Failed to retrieve objects", "error", err, "resource", resource.Name)
 			continue
 		}
+		svc.fixRetrievedObjects(ctx, req, receivedObjects)
 		svc.markResourceSynced(resource.Name)
 
 		if len(invalidObjects) == 0 {
@@ -142,4 +147,75 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 	}
 
 	return nil
+}
+
+func (svc *Service) fixRetrievedObjects(ctx context.Context, req *Request, objects []repo.TMFObjectMap) {
+	switch strings.ToLower(req.ResourceName) {
+	case config.Organization:
+		svc.fixRetrievedOrganizations(ctx, req, objects)
+	}
+}
+
+// orgNeedsELSIFix inspects an Organization without mutating it.
+// It returns (name, true) for the externalReference entry with
+// externalReferenceType "idm_id", or ("", false) if no usable identifier exists.
+func orgNeedsELSIFix(obj repo.TMFObjectMap) (string, bool) {
+	for _, entry := range jpath.GetList(obj, "externalReference") {
+		m, ok := entry.(map[string]any)
+		if !ok || len(m) == 0 {
+			continue
+		}
+		refType, _ := m["externalReferenceType"].(string)
+		if refType != "idm_id" {
+			continue
+		}
+		name, _ := m["name"].(string)
+		name = strings.TrimSpace(name)
+		if name != "" {
+			return name, true
+		}
+	}
+
+	return "", false
+}
+
+func (svc *Service) fixRetrievedOrganizations(ctx context.Context, req *Request, objects []repo.TMFObjectMap) {
+	for _, obj := range objects {
+		id := obj.ID()
+		if id == "" {
+			slog.Warn("skipping organization ELSI fix: empty id")
+			continue
+		}
+
+		identificationID, needsFix := orgNeedsELSIFix(obj)
+		if !needsFix {
+			slog.Debug("skipping organization ELSI fix: already valid or no usable identifier", slog.String("id", id))
+			continue
+		}
+
+		obj.SetELSIOrganizationIdentification(identificationID)
+
+		patch := repo.TMFObjectMap{
+			"organizationIdentification": obj["organizationIdentification"],
+		}
+		patchReq := *req
+		patchReq.Method = http.MethodPatch
+		patchReq.Action = ActionUPDATE
+		patchReq.ID = id
+		patchReq.QueryParams = nil
+
+		updatedObj, err := svc.tmfClient.TMFPatch(ctx, &patchReq, patch)
+		if err != nil {
+			slog.Error("failed to patch organization with ELSI identification", slog.String("id", id), slog.Any("error", err))
+			continue
+		}
+
+		if updatedObj != nil {
+			if err := svc.storage.UpsertObject(&patchReq, updatedObj.ToTMFRecord(config.Organization)); err != nil {
+				slog.Error("failed to persist patched organization locally", slog.String("id", id), slog.Any("error", err))
+			}
+		}
+
+		slog.Info("patched organization with ELSI identification", slog.String("id", id), slog.String("identificationId", identificationID))
+	}
 }
