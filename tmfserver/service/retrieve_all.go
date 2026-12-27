@@ -72,6 +72,7 @@ func (svc *Service) RetrieveAll(ctx context.Context, deleteInvalid bool) error {
 			ResourceName: resource.Name,
 			QueryParams: url.Values{
 				"limit": []string{"-1"}, // limit=-1 means no limit
+				"sort":  []string{"id"},
 			},
 		}
 

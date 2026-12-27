@@ -35,7 +35,7 @@ func (svc *Service) parseRequestBodyForCreateAndReplace(req *Request) (repo.TMFO
 		return nil, ErrorResponsef(http.StatusBadRequest, "resource type %s not supported", req.ResourceName)
 	}
 
-	incomingObjectMap, err := repo.NewTMFObjectMapFromBytes(req.ResourceName, req.Body)
+	incomingObjectMap, err := repo.NewClientTMFObjectMapFromBytes(req.ResourceName, req.Body)
 	if err != nil {
 		return nil, ErrorResponsef(http.StatusBadRequest, "failed to bind request body: %w", errl.Error(err))
 	}

@@ -1,0 +1,138 @@
+PUT https://tmf.dome-marketplace-dev2.org/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:jesus0001 HTTP/1.1
+Content-Type: application/json
+Accept: application/json
+
+{
+  "@type": "productOffering",
+  "lifecycleStatus": "Obsolete",
+  "name": "Jesus test"
+
+}
+
+HTTP/1.1 409  - Conflict
+content-encoding: gzip
+content-type: application/json
+date: Fri, 25 Dec 2026 19:54:41 GMT
+vary: Accept-Encoding
+content-length: 247
+connection: close
+###
+
+GET https://tmf.dome-marketplace-dev2.org/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:jesus0001 HTTP/1.1
+Accept: application/json
+###
+GET https://tmf.dome-marketplace-dev2.org/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:015ffb30-e014-49c7-ac2c-a336673644cc
+
+
+HTTP/1.1 200  - OK
+content-encoding: gzip
+content-length: 957
+content-type: application/json;charset=utf-8
+date: Fri, 25 Dec 2026 20:00:15 GMT
+connection: close
+###
+PUT https://tmf.dome-marketplace-dev2.org/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:015ffb30-e014-49c7-ac2c-a336673644cc HTTP/1.1
+Content-Type: application/json
+Accept: application/json
+
+{
+	"id": "urn:ngsi-ld:product-offering:015ffb30-e014-49c7-ac2c-a336673644cc",
+	"href": "urn:ngsi-ld:product-offering:015ffb30-e014-49c7-ac2c-a336673644cc",
+	"description": "",
+	"isBundle": false,
+	"lastUpdate": "2026-09-29T10:23:27.046102016Z",
+	"lifecycleStatus": "Obsolete",
+	"name": "Coverage Audit Flex Offer",
+	"version": "0.1",
+	"bundledProductOffering": [],
+	"category": [
+		{
+			"id": "urn:ngsi-ld:category:7bc950cb-0ff5-4f57-b82f-4b44f8b20d31",
+			"href": "urn:ngsi-ld:category:7bc950cb-0ff5-4f57-b82f-4b44f8b20d31",
+			"name": "Security"
+		},
+		{
+			"id": "urn:ngsi-ld:category:9e8452cb-ccf1-4952-9218-ca7bdbda71c4",
+			"href": "urn:ngsi-ld:category:9e8452cb-ccf1-4952-9218-ca7bdbda71c4",
+			"name": "Catalogues Testing"
+		}
+	],
+	"place": [],
+	"productOfferingPrice": [
+		{
+			"id": "urn:ngsi-ld:product-offering-price:1d4c5074-df7a-46ae-9198-e04f3808be21",
+			"href": "urn:ngsi-ld:product-offering-price:1d4c5074-df7a-46ae-9198-e04f3808be21",
+			"name": "Flex Plan",
+			"@schemaLocation": "https://raw.githubusercontent.com/DOME-Marketplace/tmf-api/refs/heads/main/DOME/ShareableEntity.schema.json",
+			"isBundle": true,
+			"popRelationship": [],
+			"lifecycleStatus": "Active",
+			"validFor": {
+				"startDateTime": "2026-09-05T12:57:01.318Z"
+			},
+			"lastUpdate": "2026-09-05T13:02:08.775850644Z",
+			"description": "Flex Plan Description",
+			"relatedParty": [
+				{
+					"@referredType": "Organization",
+					"href": "urn:ngsi-ld:organization:fc69b3dc-0758-43cd-a229-cd6febe2e5ec",
+					"name": "VATBG-BG123456789",
+					"role": "Seller",
+					"id": "urn:ngsi-ld:organization:fc69b3dc-0758-43cd-a229-cd6febe2e5ec"
+				},
+				{
+					"@referredType": "Organization",
+					"href": "urn:ngsi-ld:organization:abf26e03-7ec3-4c11-a94a-75a193522448",
+					"name": "did:elsi:VATSB-12345678J",
+					"role": "SellerOperator",
+					"id": "urn:ngsi-ld:organization:abf26e03-7ec3-4c11-a94a-75a193522448"
+				}
+			],
+			"bundledPopRelationship": {
+				"name": "Tier 1",
+				"href": "urn:ngsi-ld:product-offering-price:4f94fc5d-7599-4630-b4a6-16df8908fa66",
+				"id": "urn:ngsi-ld:product-offering-price:4f94fc5d-7599-4630-b4a6-16df8908fa66"
+			}
+		}
+	],
+	"productOfferingTerm": [
+		{
+			"description": "",
+			"name": "License"
+		},
+		{
+			"description": "manual",
+			"name": "procurement"
+		}
+	],
+	"productSpecification": {
+		"id": "urn:ngsi-ld:product-specification:ed2a81a1-6b3d-42c7-abe9-9663efeb54f4",
+		"href": "urn:ngsi-ld:product-specification:ed2a81a1-6b3d-42c7-abe9-9663efeb54f4"
+	},
+	"validFor": {
+		"startDateTime": "2026-09-05T12:57:01.874Z"
+	},
+	"@schemaLocation": "https://raw.githubusercontent.com/DOME-Marketplace/tmf-api/refs/heads/main/DOME/ExternallyBilled.schema.json",
+	"pricingLogicAlgorithm": [
+		{
+			"name": "external billing",
+			"plaSpecId": "https://billing.coverage-audit-test.example.com"
+		}
+	],
+	"relatedParty": [
+		{
+			"@referredType": "Organization",
+			"href": "urn:ngsi-ld:organization:fc69b3dc-0758-43cd-a229-cd6febe2e5ec",
+			"name": "VATBG-BG123456789",
+			"role": "Seller",
+			"id": "urn:ngsi-ld:organization:fc69b3dc-0758-43cd-a229-cd6febe2e5ec"
+		},
+		{
+			"@referredType": "Organization",
+			"href": "urn:ngsi-ld:organization:abf26e03-7ec3-4c11-a94a-75a193522448",
+			"name": "did:elsi:VATSB-12345678J",
+			"role": "SellerOperator",
+			"id": "urn:ngsi-ld:organization:abf26e03-7ec3-4c11-a94a-75a193522448"
+		}
+	]
+}

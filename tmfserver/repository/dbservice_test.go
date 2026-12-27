@@ -39,7 +39,7 @@ func containsAllInOrder(got []string, want []string) bool {
 
 func TestBuildSelectFromParms_NoParams(t *testing.T) {
 	sql, args, _, _, _ := BuildSelectFromParms("", url.Values{})
-	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object") {
+	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object order by id") {
 		t.Fatalf("expected SQL to contain FROM tmf_object, got: %s", sql)
 	}
 
@@ -50,7 +50,7 @@ func TestBuildSelectFromParms_NoParams(t *testing.T) {
 
 func TestBuildSelectFromParms_ResourceFilter(t *testing.T) {
 	sql, args, _, _, _ := BuildSelectFromParms("Product", url.Values{})
-	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object where type = ?") {
+	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object where type = ? order by id") {
 		t.Fatalf("expected SQL to contain WHERE when resource provided, got: %s", sql)
 	}
 	argStrs := argsToStrings(args)
@@ -82,7 +82,7 @@ func TestBuildSelectFromParms_SellerMultipleValues(t *testing.T) {
 	v.Add("seller", "c")
 	sql, args, _, _, _ := BuildSelectFromParms("", v)
 
-	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object and seller in (?,?,?)") {
+	if !strings.HasSuffix(strings.ToLower(sql), "from tmf_object and seller in (?,?,?) order by id") {
 		t.Fatalf("expected SQL to reference seller, got: %s", sql)
 	}
 	argStrs := argsToStrings(args)
@@ -123,7 +123,7 @@ func TestBuildSelectFromParms_MultiValueTopLevelField(t *testing.T) {
 	v := url.Values{}
 	v.Set("lifecycleStatus", "Launched,Active")
 	sql, args, _, _, _ := BuildSelectFromParms("ProductOffering", v)
-	if !strings.HasSuffix(sql, "FROM tmf_object WHERE type = ? AND content->>'$.lifecycleStatus' IN (?,?)") {
+	if !strings.HasSuffix(sql, "FROM tmf_object WHERE type = ? AND content->>'$.lifecycleStatus' IN (?,?) ORDER BY id") {
 		t.Fatalf("expected SQL to reference JSON path for lifecycleStatus, got: %s", sql)
 	}
 	want := []string{"Launched", "Active"}
@@ -163,7 +163,7 @@ func TestBuildSelectFromParms_ArrayOfObjectsFieldExplicitIndex(t *testing.T) {
 	v := url.Values{}
 	v.Set("organizationIdentification[0].identificationId", "did:elsi:VATEL-094402295")
 	sql, args, _, _, _ := BuildSelectFromParms("ProductOffering", v)
-	if !strings.HasSuffix(sql, "FROM tmf_object WHERE type = ? AND EXISTS (SELECT 1 FROM json_tree(tmf_object.content) WHERE json_tree.fullkey LIKE '$.organizationIdentification[0].identificationId%' AND json_tree.value = ?)") {
+	if !strings.HasSuffix(sql, "FROM tmf_object WHERE type = ? AND EXISTS (SELECT 1 FROM json_tree(tmf_object.content) WHERE json_tree.fullkey LIKE '$.organizationIdentification[0].identificationId%' AND json_tree.value = ?) ORDER BY id") {
 		t.Fatalf("expected SQL to search for organizationIdentification, got: %s", sql)
 	}
 	if len(args) < 2 || args[1] != "did:elsi:VATEL-094402295" {
@@ -176,7 +176,7 @@ func TestBuildSelectFromParms_ArrayOfObjectsMultiValue(t *testing.T) {
 	// Simulate filtering by relatedParty.role with multiple values
 	v.Set("relatedParty.role", "Seller,SellerOperator")
 	sql, args, _, _, _ := BuildSelectFromParms("ProductOffering", v)
-	if !strings.HasSuffix(sql, "FROM json_tree(tmf_object.content) WHERE json_tree.fullkey LIKE '$.relatedParty%.role%' AND json_tree.value IN (?,?))") {
+	if !strings.HasSuffix(sql, "FROM json_tree(tmf_object.content) WHERE json_tree.fullkey LIKE '$.relatedParty%.role%' AND json_tree.value IN (?,?)) ORDER BY id") {
 		t.Fatalf("expected SQL to reference JSON path for relatedParty.role, got: %s", sql)
 	}
 	want := []string{"Seller", "SellerOperator"}
@@ -304,21 +304,21 @@ func TestUpdateObject(t *testing.T) {
 		t.Fatalf("TestUpdateObject: failed to marshal updated content: %v", err)
 	}
 
-	updated := &TMFRecord{
-		ID:         created.ID,
-		Type:       created.Type,
-		Version:    "1.0", // same version as the created record
-		APIVersion: created.APIVersion,
-		LastUpdate: "2026-06-01T00:00:00Z",
-		Content:    updatedJSON,
-	}
+	updated := NewTMFRecord(
+		created.id,
+		created.objectType,
+		"1.0", // same version as the created record
+		created.apiVersion,
+		"2026-06-01T00:00:00Z",
+		updatedJSON,
+	)
 
 	if err := repo.UpdateObject(nil, updated); err != nil {
 		t.Fatalf("TestUpdateObject: UpdateObject failed: %v", err)
 	}
 
 	// --- Read back and verify the content was persisted ---
-	fetched, err := repo.GetObject(nil, created.ID, created.Type)
+	fetched, err := repo.GetObject(nil, created.id, created.objectType)
 	if err != nil {
 		t.Fatalf("TestUpdateObject: GetObject failed: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestUpdateObject(t *testing.T) {
 	}
 
 	var fetchedMap map[string]any
-	if err := json.Unmarshal(fetched.Content, &fetchedMap); err != nil {
+	if err := json.Unmarshal(fetched.content, &fetchedMap); err != nil {
 		t.Fatalf("TestUpdateObject: failed to unmarshal fetched content: %v", err)
 	}
 
@@ -337,8 +337,8 @@ func TestUpdateObject(t *testing.T) {
 	if got := fetchedMap["lifecycleStatus"]; got != "Launched" {
 		t.Errorf("TestUpdateObject: expected lifecycleStatus %q, got %q", "Launched", got)
 	}
-	if fetched.Version != "1.0" {
-		t.Errorf("TestUpdateObject: expected version %q, got %q", "1.0", fetched.Version)
+	if fetched.version != "1.0" {
+		t.Errorf("TestUpdateObject: expected version %q, got %q", "1.0", fetched.version)
 	}
 }
 
@@ -347,10 +347,10 @@ func TestUpdateObject_NotFound(t *testing.T) {
 	defer cleanup()
 
 	phantom := &TMFRecord{
-		ID:      "urn:uuid:does-not-exist",
-		Type:    "ProductOffering",
-		Version: "1.0",
-		Content: []byte(`{"id":"urn:uuid:does-not-exist"}`),
+		id:         "urn:uuid:does-not-exist",
+		objectType: "ProductOffering",
+		version:    "1.0",
+		content:    []byte(`{"id":"urn:uuid:does-not-exist"}`),
 	}
 
 	err := repo.UpdateObject(nil, phantom)
@@ -382,25 +382,25 @@ func TestUpdateObject_VersionBump(t *testing.T) {
 	}
 
 	// Update to version 2.0 (lexicographically greater than 1.0)
-	bumped := &TMFRecord{
-		ID:         initial.ID,
-		Type:       initial.Type,
-		Version:    "2.0",
-		APIVersion: initial.APIVersion,
-		LastUpdate: "2026-06-01T00:00:00Z",
-		Content:    []byte(`{"id":"urn:uuid:version-bump-test","name":"v2"}`),
-	}
+	bumped := NewTMFRecord(
+		initial.id,
+		initial.objectType,
+		"2.0",
+		initial.apiVersion,
+		"2026-06-01T00:00:00Z",
+		[]byte(`{"id":"urn:uuid:version-bump-test","name":"v2"}`),
+	)
 	if err := repo.UpdateObject(nil, bumped); err != nil {
 		t.Fatalf("TestUpdateObject_VersionBump: UpdateObject to 2.0 failed: %v", err)
 	}
 
 	// The stored row should now be at version 2.0
-	fetched, err := repo.GetObject(nil, initial.ID, initial.Type)
+	fetched, err := repo.GetObject(nil, initial.id, initial.objectType)
 	if err != nil {
 		t.Fatalf("TestUpdateObject_VersionBump: GetObject failed: %v", err)
 	}
-	if fetched.Version != "2.0" {
-		t.Errorf("TestUpdateObject_VersionBump: expected version 2.0, got %q", fetched.Version)
+	if fetched.version != "2.0" {
+		t.Errorf("TestUpdateObject_VersionBump: expected version 2.0, got %q", fetched.version)
 	}
 }
 
@@ -422,15 +422,15 @@ func TestUpsertObject_Insert(t *testing.T) {
 		t.Fatalf("TestUpsertObject_Insert: expected no error, got %v", err)
 	}
 
-	fetched, err := repo.GetObject(nil, obj.ID, obj.Type)
+	fetched, err := repo.GetObject(nil, obj.id, obj.objectType)
 	if err != nil {
 		t.Fatalf("TestUpsertObject_Insert: GetObject failed: %v", err)
 	}
 	if fetched == nil {
 		t.Fatal("TestUpsertObject_Insert: object not found after upsert")
 	}
-	if fetched.Version != "1.0" {
-		t.Errorf("TestUpsertObject_Insert: expected version 1.0, got %q", fetched.Version)
+	if fetched.version != "1.0" {
+		t.Errorf("TestUpsertObject_Insert: expected version 1.0, got %q", fetched.version)
 	}
 }
 
@@ -453,15 +453,15 @@ func TestUpsertObject_UpdateSameVersion(t *testing.T) {
 	}
 
 	// Upsert again with same version but different content
-	obj.Content = []byte(`{"id":"urn:uuid:upsert-update-same","name":"updated"}`)
-	obj.LastUpdate = "2026-06-01T00:00:00Z"
+	obj.SetContent([]byte(`{"id":"urn:uuid:upsert-update-same","name":"updated"}`))
+	obj.SetLastUpdate("2026-06-01T00:00:00Z")
 	if err := repo.UpsertObject(nil, obj); err != nil {
 		t.Fatalf("TestUpsertObject_UpdateSameVersion: second upsert failed: %v", err)
 	}
 
-	fetched, _ := repo.GetObject(nil, obj.ID, obj.Type)
+	fetched, _ := repo.GetObject(nil, obj.id, obj.objectType)
 	var m map[string]any
-	if err := json.Unmarshal(fetched.Content, &m); err != nil {
+	if err := json.Unmarshal(fetched.content, &m); err != nil {
 		t.Fatalf("TestUpsertObject_UpdateSameVersion: unmarshal failed: %v", err)
 	}
 	if m["name"] != "updated" {
@@ -487,29 +487,29 @@ func TestUpsertObject_VersionBump(t *testing.T) {
 		t.Fatalf("TestUpsertObject_VersionBump: initial upsert failed: %v", err)
 	}
 
-	bumped := &TMFRecord{
-		ID:         obj.ID,
-		Type:       obj.Type,
-		Version:    "2.0",
-		APIVersion: obj.APIVersion,
-		LastUpdate: "2026-06-01T00:00:00Z",
-		Content:    []byte(`{"id":"urn:uuid:upsert-bump","name":"v2"}`),
-	}
+	bumped := NewTMFRecord(
+		obj.id,
+		obj.objectType,
+		"2.0",
+		obj.apiVersion,
+		"2026-06-01T00:00:00Z",
+		[]byte(`{"id":"urn:uuid:upsert-bump","name":"v2"}`),
+	)
 	if err := repo.UpsertObject(nil, bumped); err != nil {
 		t.Fatalf("TestUpsertObject_VersionBump: bump upsert failed: %v", err)
 	}
 
 	// GetObject must return the new maximum version.
-	fetched, _ := repo.GetObject(nil, obj.ID, obj.Type)
-	if fetched.Version != "2.0" {
-		t.Errorf("TestUpsertObject_VersionBump: expected version 2.0, got %q", fetched.Version)
+	fetched, _ := repo.GetObject(nil, obj.id, obj.objectType)
+	if fetched.version != "2.0" {
+		t.Errorf("TestUpsertObject_VersionBump: expected version 2.0, got %q", fetched.version)
 	}
 
 	// The old version row must still exist — UpsertObject preserves version history.
 	var rowCount int
 	err := repo.db.QueryRow(
 		"SELECT COUNT(*) FROM tmf_object WHERE id = ? AND type = ?",
-		obj.ID, obj.Type,
+		obj.id, obj.objectType,
 	).Scan(&rowCount)
 	if err != nil {
 		t.Fatalf("TestUpsertObject_VersionBump: count query failed: %v", err)
@@ -613,7 +613,7 @@ func TestOperationLog(t *testing.T) {
 			AccessToken:            "token-del-def",
 		},
 	}
-	if err := repo.DeleteObject(reqDelete, obj.ID, obj.Type); err != nil {
+	if err := repo.DeleteObject(reqDelete, obj.id, obj.objectType); err != nil {
 		t.Fatalf("DeleteObject failed: %v", err)
 	}
 
@@ -889,4 +889,190 @@ func TestListObjects_LimitSemantics(t *testing.T) {
 			t.Errorf("expected 0 objects, got %d", len(objs))
 		}
 	})
+}
+
+func TestComputeContentHash_Canonical(t *testing.T) {
+	a := []byte(`{ "b": 2, "a": 1, "big": 9007199254740993 }`)
+	b := []byte(`{"a":1,"b":2,"big":9007199254740993}`)
+	c := []byte(`{"a":1,"b":2,"big":9007199254740992}`)
+	d := []byte(`{"a":1,"b":3,"big":9007199254740993}`)
+
+	ha := ComputeContentHash(a)
+	hb := ComputeContentHash(b)
+	hc := ComputeContentHash(c)
+	hd := ComputeContentHash(d)
+
+	if len(ha) != 64 {
+		t.Fatalf("expected 64-char sha256 hex digest, got %q (len=%d)", ha, len(ha))
+	}
+	if ha != hb {
+		t.Errorf("expected identical hash for equivalent JSON, got %q vs %q", ha, hb)
+	}
+	if ha == hc {
+		t.Errorf("expected integer precision change to produce different hash, both %q", ha)
+	}
+	if ha == hd {
+		t.Errorf("expected value change to produce different hash, both %q", ha)
+	}
+
+	// Verify ToTMFRecord (which uses HashCanonicalJSON on json.Marshal output) matches ComputeContentHash.
+	obj := TMFObjectMap{
+		"b":   2,
+		"a":   1,
+		"big": json.Number("9007199254740993"),
+	}
+	rec := obj.ToTMFRecord("productOffering")
+	if rec.contentHash != ha {
+		t.Errorf("ToTMFRecord hash = %q, want %q", rec.contentHash, ha)
+	}
+
+	// Verify SetContent recomputes contentHash and invalidates cached contentMap.
+	rec.contentMap = obj
+	rec.SetContent(d)
+	if rec.contentHash != hd {
+		t.Errorf("SetContent hash = %q, want %q", rec.contentHash, hd)
+	}
+	if rec.contentMap != nil {
+		t.Errorf("expected SetContent to clear cached ContentMap")
+	}
+}
+
+func TestUpsertObjectWithStatus_HashAndUpdatedAt(t *testing.T) {
+	repo, cleanup := newTestDBService(t)
+	defer cleanup()
+
+	initial := NewTMFRecord(
+		"urn:uuid:upsert-status-1",
+		"Organization",
+		"1.0",
+		"v4",
+		"2026-01-01T00:00:00Z",
+		[]byte(`{"id":"urn:uuid:upsert-status-1","b":2,"a":1}`),
+	)
+
+	// 1. Created
+	status, err := repo.UpsertObjectWithStatus(nil, initial)
+	if err != nil {
+		t.Fatalf("initial UpsertObjectWithStatus: %v", err)
+	}
+	if status != UpsertCreated {
+		t.Fatalf("status = %v, want UpsertCreated", status)
+	}
+
+	// Backdate updated_at so we can verify an unchanged upsert touches it.
+	const oldTS int64 = 1000
+	if _, err := repo.db.Exec(`UPDATE tmf_object SET updated_at = ? WHERE id = ?`, oldTS, initial.id); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+
+	// 2. Unchanged (different JSON key order & whitespace -> same canonical hash)
+	reordered := NewTMFRecord(
+		initial.id,
+		initial.objectType,
+		initial.version,
+		initial.apiVersion,
+		initial.lastUpdate,
+		[]byte(`{ "a": 1, "b": 2, "id": "urn:uuid:upsert-status-1" }`),
+	)
+	status, err = repo.UpsertObjectWithStatus(nil, reordered)
+	if err != nil {
+		t.Fatalf("unchanged UpsertObjectWithStatus: %v", err)
+	}
+	if status != UpsertUnchanged {
+		t.Fatalf("status = %v, want UpsertUnchanged", status)
+	}
+
+	fetched, err := repo.GetObject(nil, initial.id, initial.objectType)
+	if err != nil || fetched == nil {
+		t.Fatalf("GetObject after unchanged upsert: rec=%v err=%v", fetched, err)
+	}
+	if fetched.updatedAt <= oldTS {
+		t.Errorf("expected updated_at to be touched (> %d), got %d", oldTS, fetched.updatedAt)
+	}
+	if fetched.contentHash != initial.contentHash {
+		t.Errorf("content_hash changed on unchanged upsert: %q vs %q", fetched.contentHash, initial.contentHash)
+	}
+
+	logs, err := repo.GetOperationLogs(0, 10)
+	if err != nil {
+		t.Fatalf("GetOperationLogs: %v", err)
+	}
+	if len(logs) != 1 || logs[0].Action != "CREATE" {
+		t.Fatalf("expected only CREATE op log after unchanged upsert, got %+v", logs)
+	}
+
+	// 3. Updated (content changed)
+	modified := NewTMFRecord(
+		initial.id,
+		initial.objectType,
+		initial.version,
+		initial.apiVersion,
+		"2026-06-01T00:00:00Z",
+		[]byte(`{"id":"urn:uuid:upsert-status-1","a":1,"b":99}`),
+	)
+	status, err = repo.UpsertObjectWithStatus(nil, modified)
+	if err != nil {
+		t.Fatalf("modified UpsertObjectWithStatus: %v", err)
+	}
+	if status != UpsertUpdated {
+		t.Fatalf("status = %v, want UpsertUpdated", status)
+	}
+
+	fetched, err = repo.GetObject(nil, initial.id, initial.objectType)
+	if err != nil || fetched == nil {
+		t.Fatalf("GetObject after update: rec=%v err=%v", fetched, err)
+	}
+	if fetched.contentHash != modified.contentHash || fetched.contentHash == initial.contentHash {
+		t.Errorf("expected updated content_hash %q, got %q", modified.contentHash, fetched.contentHash)
+	}
+
+	logs, err = repo.GetOperationLogs(0, 10)
+	if err != nil {
+		t.Fatalf("GetOperationLogs after update: %v", err)
+	}
+	if len(logs) != 2 || logs[0].Action != "CREATE" || logs[1].Action != "UPDATE" {
+		t.Fatalf("expected CREATE then UPDATE op logs, got %+v", logs)
+	}
+
+	// 4. CountObjectsUpdatedBefore matches type case-insensitively.
+	count, err := repo.CountObjectsUpdatedBefore("organization", fetched.updatedAt+1)
+	if err != nil {
+		t.Fatalf("CountObjectsUpdatedBefore: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("CountObjectsUpdatedBefore = %d, want 1", count)
+	}
+	count, err = repo.CountObjectsUpdatedBefore("organization", fetched.updatedAt)
+	if err != nil {
+		t.Fatalf("CountObjectsUpdatedBefore exact: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("CountObjectsUpdatedBefore exact = %d, want 0", count)
+	}
+}
+
+func TestListObjects_DefaultOrderByID(t *testing.T) {
+	repo, cleanup := newTestDBService(t)
+	defer cleanup()
+
+	for _, id := range []string{"obj-c", "obj-a", "obj-b"} {
+		rec := NewTMFRecord(id, "productOffering", "1.0", "v4", "2026-01-01T00:00:00Z", []byte(`{"id":"`+id+`"}`))
+		if err := repo.CreateObject(nil, rec); err != nil {
+			t.Fatalf("CreateObject(%s): %v", id, err)
+		}
+	}
+
+	objs, total, err := repo.ListObjects(&types.Request{ResourceName: "productOffering"}, nil)
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	if total != 3 || len(objs) != 3 {
+		t.Fatalf("got total=%d len=%d, want 3", total, len(objs))
+	}
+	want := []string{"obj-a", "obj-b", "obj-c"}
+	for i, w := range want {
+		if objs[i].id != w {
+			t.Errorf("objs[%d].id = %q, want %q", i, objs[i].id, w)
+		}
+	}
 }

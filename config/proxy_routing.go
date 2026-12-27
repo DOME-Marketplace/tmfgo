@@ -9,6 +9,36 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
+// UpstreamURL for an API family and resource type returns a url with the full path to the resource
+// For internal Kubernetes pods it is of the form: http://hostname:port/tmf-api/<apiFamily>/v4/<resourceName>
+// For external access it is of the form: https://hostname/tmf-api/<apiFamily>/v4/<resourceName>
+func UpstreamURL(internal bool, resourceName string, apiFamily string, baseURL types.BaseURL) (types.BaseURL, error) {
+
+	// Make sure the resource type exists
+	rd := ResourceDefinition(resourceName)
+	if rd == nil {
+		return types.BaseURL{}, errl.Errorf("unknown resource type: %s", resourceName)
+	}
+
+	// For routing in the Kubernetes cluster we derive the host name of the pod from the apiFamily.
+	if internal {
+		// The internal upstream URL is of the form: http://<pod-hostname>:port/tmf-api/<apiFamily>/v4
+		upstreamURL, err := InternalUpstreamURL(apiFamily)
+		if err != nil {
+			return types.BaseURL{}, errl.Errorf("failed to get internal upstream URL for %s: %w", apiFamily, err)
+		}
+		return upstreamURL.JoinPath(resourceName), nil
+	}
+
+	// For external access, we use the provided base URL, which can not be empty
+	if baseURL.IsZero() {
+		return types.BaseURL{}, errl.Errorf("base URL is empty")
+	}
+
+	// We just have to append the TMForum path of the resource definition to the base URL
+	return baseURL.JoinPath(rd.BasePath), nil
+}
+
 // UpstreamEntry represents the upstream entry for a specific API family.
 // An example entry would be:
 //
@@ -69,31 +99,4 @@ func InternalUpstreamURL(apiFamily string) (types.BaseURL, error) {
 	}
 
 	return entry.URL, nil
-}
-
-// UpstreamURL for an API family and resource type returns a url with the full path to the resource
-// For internal Kubernetes pods it is of the form: http://hostname:port/tmf-api/<apiFamily>/v4/<resourceName>
-// For external access it is of the form: https://hostname/tmf-api/<apiFamily>/v4/<resourceName>
-func UpstreamURL(internal bool, resourceName string, apiFamily string, baseURL types.BaseURL) (types.BaseURL, error) {
-
-	rd := ResourceDefinition(resourceName)
-	if rd == nil {
-		return types.BaseURL{}, errl.Errorf("unknown resource type: %s", resourceName)
-	}
-
-	if internal {
-		// Get the URL of the form: http://hostname:port/tmf-api/<apiFamily>/v4
-		upstreamURL, err := InternalUpstreamURL(apiFamily)
-		if err != nil {
-			return types.BaseURL{}, errl.Errorf("failed to get internal upstream URL for %s: %w", apiFamily, err)
-		}
-		return upstreamURL.JoinPath(resourceName), nil
-	}
-
-	if baseURL.IsZero() {
-		return types.BaseURL{}, errl.Errorf("base URL is empty")
-	}
-
-	// rd.BasePath already includes the resource name (joined in ParseActionDefinitions)
-	return baseURL.JoinPath(rd.BasePath), nil
 }

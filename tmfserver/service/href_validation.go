@@ -66,29 +66,6 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// parseNGSILDUrnHref parses a DOME NGSI-LD URN of the form:
-// urn:ngsi-ld:<kebab-resource-type>:<unique-part>
-// and resolves its canonical config.Resource definition.
-func parseNGSILDUrnHref(href string) (*config.Resource, error) {
-	if !strings.HasPrefix(href, "urn:ngsi-ld:") {
-		return nil, errl.Errorf("missing urn:ngsi-ld: prefix")
-	}
-	if strings.ContainsAny(href, " \t\r\n") {
-		return nil, errl.Errorf("URN contains whitespace")
-	}
-	rest := strings.TrimPrefix(href, "urn:ngsi-ld:")
-	kebabType, uniquePart, ok := strings.Cut(rest, ":")
-	if !ok || kebabType == "" || uniquePart == "" {
-		return nil, errl.Errorf("invalid NGSI-LD URN format: %q", href)
-	}
-	normalized := strings.ReplaceAll(kebabType, "-", "")
-	rd := config.ResourceDefinition(normalized)
-	if rd == nil {
-		return nil, errl.Errorf("unknown resource type %q in URN %q", kebabType, href)
-	}
-	return rd, nil
-}
-
 func (svc *Service) checkURLExists(ctx context.Context, target types.RequestURL) (bool, error) {
 	client := svc.httpClient
 	if client == nil {
@@ -161,7 +138,7 @@ func (svc *Service) verifyReferencedHrefs(ctx context.Context, req *Request, inc
 		lower := strings.ToLower(hrefStr)
 		switch {
 		case strings.HasPrefix(hrefStr, "urn:ngsi-ld:"):
-			rd, err := parseNGSILDUrnHref(hrefStr)
+			rd, err := config.ResourceFromURN(hrefStr)
 			if err != nil {
 				return ErrorResponsef(http.StatusBadRequest, "invalid href at %s: %w", item.path, err)
 			}

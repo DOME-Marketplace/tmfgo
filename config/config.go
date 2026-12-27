@@ -188,6 +188,7 @@ func LoadConfig(
 			return nil, errl.Errorf("unknown environment: %s", envir)
 		}
 	} else {
+		// No runtime environment provided, use the config file
 		fileConf, err := ReadConfigFile("tmf.yaml")
 		if err != nil {
 			return nil, errl.Errorf("failed to read configuration from yaml file: %w", err)

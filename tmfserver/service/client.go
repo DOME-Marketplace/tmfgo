@@ -109,7 +109,7 @@ func parseRemoteAPIError(resp *htc.Response) error {
 }
 
 func bindAndValidateTMFObject(resourceName string, body []byte) (repository.TMFObjectMap, error) {
-	obj, err := repository.NewTMFObjectMapFromBytes(resourceName, body)
+	obj, err := repository.NewRemoteTMFObjectMapFromBytes(resourceName, body)
 	if err != nil {
 		return nil, errl.Errorf("failed to bind request body: %w", err)
 	}
@@ -198,7 +198,7 @@ func (c *TMFClient) TMFGet(ctx context.Context, req *Request) (repository.TMFObj
 		return nil, parseRemoteAPIError(resp)
 	}
 
-	obj, err := repository.NewTMFObjectMapFromBytes(req.ResourceName, resp.Body)
+	obj, err := repository.NewRemoteTMFObjectMapFromBytes(req.ResourceName, resp.Body)
 	if err != nil {
 		return nil, errl.Errorf("failed to bind response body: %w", err)
 	}
@@ -330,6 +330,13 @@ func (c *TMFClient) TMFGetList(
 	var objects []repository.TMFObjectMap
 	if err := json.Unmarshal(resp.Body, &objects); err != nil {
 		return nil, 0, errl.Errorf("remote server returned invalid JSON: %w", err)
+	}
+
+	// Silently normalize @type from each object's NGSI-LD URN id.
+	// Individual object errors are ignored here so one malformed upstream record
+	// does not abort the entire page; callers validate per object.
+	for i := range objects {
+		_ = objects[i].NormalizeTypeFromID(resourceName)
 	}
 
 	if totalHeader := resp.Headers.Get("X-Total-Count"); totalHeader != "" {

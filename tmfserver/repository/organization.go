@@ -217,14 +217,15 @@ func TMFRecordFromOrganizationAndToken(user *Organization, accessToken map[strin
 	}
 
 	org := &TMFRecord{
-		ID:         id,
-		Type:       objectType,
-		Version:    version,
-		APIVersion: "v4",
-		LastUpdate: lastUpdate,
-		Content:    content,
-		CreatedAt:  now.Unix(),
-		UpdatedAt:  now.Unix(),
+		id:          id,
+		objectType:  objectType,
+		version:     version,
+		apiVersion:  "v4",
+		lastUpdate:  lastUpdate,
+		content:     content,
+		contentHash: HashCanonicalJSON(content),
+		createdAt:   now.Unix(),
+		updatedAt:   now.Unix(),
 	}
 
 	return org, nil

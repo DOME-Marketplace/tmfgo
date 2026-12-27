@@ -130,7 +130,6 @@ func (svc *Service) updateRemoteOrLocalObject(ctx context.Context, req *Request,
 	}
 
 	// Prepare the object for the database
-	existingVersion := existingObjectMap.Version()
 	existingLastUpdate := existingObjectMap.LastUpdate()
 
 	// It is an error if the remote server does not return a 'lastUpdate', but we fix it and log a warning
@@ -142,22 +141,9 @@ func (svc *Service) updateRemoteOrLocalObject(ctx context.Context, req *Request,
 		existingObjectMap["lastUpdate"] = existingLastUpdate
 	}
 
-	// We will store the serialized object in the database
-	existingObjectContent, err := json.Marshal(existingObjectMap)
-	if err != nil {
-		return ErrorResponsef(http.StatusInternalServerError, "failed to marshal object content for update: %w", err)
-	}
-
-	existingObject := &repo.TMFRecord{
-		ID:         objectID,
-		Type:       req.ResourceName,
-		Version:    existingVersion,
-		APIVersion: req.APIVersion,
-		LastUpdate: existingLastUpdate,
-		Content:    existingObjectContent,
-		CreatedAt:  existingRecord.CreatedAt,
-		UpdatedAt:  time.Now().Unix(),
-	}
+	existingObject := existingObjectMap.ToTMFRecord(req.ResourceName)
+	existingObject.SetID(objectID)
+	existingObject.SetCreatedAt(existingRecord.CreatedAt())
 
 	if err := svc.storage.UpdateObject(req, existingObject); err != nil {
 		return ErrorResponsef(http.StatusInternalServerError, "failed to update object in service: %w", err)
@@ -208,6 +194,12 @@ func (svc *Service) listRemoteObjects(ctx context.Context, req *Request, checkAu
 	// Delete the paging parameters as we will handle them ourselves
 	upstreamParams.Del("offset")
 	upstreamParams.Del("limit")
+
+	// Enforce deterministic ordering when caller does not supply an explicit sort,
+	// avoiding upstream page duplicates and skipped items during pagination.
+	if upstreamParams.Get("sort") == "" {
+		upstreamParams.Set("sort", "id")
+	}
 
 	remoteTotalObjects := 0
 	pageSize := svc.tmfClient.PageSize()
@@ -325,7 +317,7 @@ func (svc *Service) listLocalObjects(req *Request) ([]repo.TMFObjectMap, map[str
 		// Check if the user is authorized to access the object
 		authorized, err := svc.checkAuthorization(svc.ruleEngine, req, objMap)
 		if !authorized {
-			slog.Debug("object not authorized", "id", storageObject.ID, "error", err)
+			slog.Debug("object not authorized", "id", storageObject.ID(), "error", err)
 			return false
 		}
 		return true
@@ -437,7 +429,6 @@ func (svc *Service) getRemoteObject(ctx context.Context, req *Request) (*repo.TM
 
 	// Prepare the object for the database
 	id := receivedObjectMap.ID()
-	version := receivedObjectMap.Version()
 	lastUpdate := receivedObjectMap.LastUpdate()
 
 	// It is an error if the remote server does not return a 'lastUpdate', but we fix it and log a warning
@@ -449,13 +440,5 @@ func (svc *Service) getRemoteObject(ctx context.Context, req *Request) (*repo.TM
 		receivedObjectMap["lastUpdate"] = lastUpdate
 	}
 
-	// Instead of storing what we receive, we store a compact serialization of the JSON object with possible updated fields
-	receivedContent, err := json.Marshal(receivedObjectMap)
-	if err != nil {
-		return nil, errl.Errorf("failed to marshal object content: %w", err)
-	}
-
-	obj := repo.NewTMFRecord(id, req.ResourceName, version, req.APIVersion, lastUpdate, receivedContent)
-
-	return obj, nil
+	return receivedObjectMap.ToTMFRecord(req.ResourceName), nil
 }

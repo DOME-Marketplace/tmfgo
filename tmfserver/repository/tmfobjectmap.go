@@ -34,32 +34,70 @@ func NewTMFObjectMap(data []byte) (TMFObjectMap, error) {
 	return obj, nil
 }
 
-// NewTMFObjectMapFromBytes creates a new TMFObject from a JSON byte slice.
-// It is intended to be used with data received from a remote TMF server.
-// The `@type` field is checked to ensure it matches the resourceName passed by the caller.
-// If the `@type` field is not present, it is added to the object.
-func NewTMFObjectMapFromBytes(resourceName string, data []byte) (TMFObjectMap, error) {
-	var obj TMFObjectMap
-	err := jsone.Unmarshal(data, &obj)
+// NormalizeTypeFromID derives the canonical @type from obj's NGSI-LD URN id and
+// sets it silently when @type is empty or differs only in case.
+// If expectedResource is non-empty, the ID-derived resource must match it.
+// Returns an error if id is not a valid NGSI-LD URN, mismatches expectedResource,
+// or if obj carries a conflicting @type (in which case @type is left untouched).
+func (obj TMFObjectMap) NormalizeTypeFromID(expectedResource string) error {
+	idRes, err := config.ResourceFromURN(obj.ID())
 	if err != nil {
+		return errl.Errorf("invalid object id %q: %w", obj.ID(), err)
+	}
+	if expectedResource != "" {
+		expRes := config.ResourceDefinition(expectedResource)
+		if expRes == nil {
+			return errl.Errorf("unknown resource type %q", expectedResource)
+		}
+		if idRes.Name != expRes.Name {
+			return errl.Errorf("object id %q has resource type %q, expected %q", obj.ID(), idRes.Name, expRes.Name)
+		}
+	}
+	switch idRes.MatchName(obj.Type()) {
+	case config.NameExact:
+		// Already canonical.
+	case config.NameEmpty, config.NameWrongCase:
+		obj.SetType(idRes.Name)
+	case config.NameMismatch:
+		return errl.Errorf("invalid object @type %q, expected %q", obj.Type(), idRes.Name)
+	}
+	return nil
+}
+
+// NewRemoteTMFObjectMapFromBytes unmarshals a JSON payload received from a remote TMF server
+// and derives/normalizes its canonical @type from its NGSI-LD URN id.
+// If expectedResource is non-empty, the ID-derived resource must match it.
+func NewRemoteTMFObjectMapFromBytes(expectedResource string, data []byte) (TMFObjectMap, error) {
+	var obj TMFObjectMap
+	if err := jsone.Unmarshal(data, &obj); err != nil {
 		return nil, errl.Errorf("failed to unmarshal TMF object: %w", err)
 	}
-
-	// Check that the object matches the resourceName
-	objType, _ := obj["@type"].(string)
-	if objType != "" {
-		// If the object type is specified, it must match the resourceName passed by the caller
-		if !strings.EqualFold(resourceName, objType) {
-			return nil, errl.Errorf("invalid object type, expected %s but received %s", resourceName, objType)
-		}
-
-	} else {
-		// No object type in the object, set it to the resourceName
-		obj["@type"] = resourceName
+	if err := obj.NormalizeTypeFromID(expectedResource); err != nil {
+		return nil, err
 	}
-
 	return obj, nil
+}
 
+// NewClientTMFObjectMapFromBytes unmarshals a JSON payload from an incoming client POST/PUT
+// request (where id may not exist yet) and checks/normalizes @type against resourceName.
+func NewClientTMFObjectMapFromBytes(resourceName string, data []byte) (TMFObjectMap, error) {
+	resDef := config.ResourceDefinition(resourceName)
+	if resDef == nil {
+		return nil, errl.Errorf("unknown resource type %q", resourceName)
+	}
+	var obj TMFObjectMap
+	if err := jsone.Unmarshal(data, &obj); err != nil {
+		return nil, errl.Errorf("failed to unmarshal TMF object: %w", err)
+	}
+	switch resDef.MatchName(obj.Type()) {
+	case config.NameExact:
+		// Already canonical.
+	case config.NameEmpty, config.NameWrongCase:
+		obj.SetType(resDef.Name)
+	case config.NameMismatch:
+		return nil, errl.Errorf("invalid object type, expected %s but received %s", resDef.Name, obj.Type())
+	}
+	return obj, nil
 }
 
 // Validate checks if the object is valid, and returns as many errors as it can find.
@@ -67,8 +105,8 @@ func NewTMFObjectMapFromBytes(resourceName string, data []byte) (TMFObjectMap, e
 func (obj TMFObjectMap) Validate(resourceName string) ValidationResult {
 	result := ValidationResult{
 		ObjectID:   obj.ID(),
+		Href:       obj.Href(),
 		ObjectType: resourceName,
-		Valid:      true,
 		Timestamp:  time.Now(),
 	}
 
@@ -82,6 +120,353 @@ func (obj TMFObjectMap) Validate(resourceName string) ValidationResult {
 	result.Valid = len(result.Errors) == 0
 
 	return result
+}
+
+// NameMatch classifies how a given name compares to a canonical name.
+type NameMatch uint8
+
+const (
+	NameMismatch  NameMatch = iota // Completely different from the canonical name
+	NameEmpty                      // Actual value is empty
+	NameWrongCase                  // Matches canonical name ignoring case, but with different casing
+	NameExact                      // Exact match with canonical name
+)
+
+func MatchCanonical(actual string, canonical string) NameMatch {
+	switch {
+	case actual == "":
+		return NameEmpty
+	case actual == canonical:
+		return NameExact
+	case strings.EqualFold(actual, canonical):
+		return NameWrongCase
+	default:
+		return NameMismatch
+	}
+}
+
+func (obj TMFObjectMap) validateRequiredFields(resourceName string, result *ValidationResult) {
+
+	// Get the resource definitions
+	resourceDef := config.ResourceDefinition(resourceName)
+	if resourceDef == nil {
+		// Should not happen, but just in case
+		result.AddError(ValidationError{
+			Field:   "@type",
+			Message: fmt.Sprintf("Resource '%s' does not exist", resourceName),
+			Code:    "RESOURCE_NOT_EXIST",
+		})
+		return
+	}
+
+	// Validate @type strictly without mutating the object.
+	// Remote objects should already have @type normalized from their NGSI-LD URN id on receipt.
+	objType := obj.Type()
+	switch resourceDef.MatchName(objType) {
+	case config.NameExact:
+		// Valid as-is.
+	case config.NameWrongCase:
+		result.AddError(ValidationError{
+			Field:   "@type",
+			Message: fmt.Sprintf("Object type field '%s' has non-canonical case, expected '%s'", objType, resourceDef.Name),
+			Code:    "MISSING_INVALID_VALUE",
+		})
+	case config.NameEmpty:
+		result.AddError(ValidationError{
+			Field:   "@type",
+			Message: fmt.Sprintf("Required field '@type' is missing, expected '%s'", resourceDef.Name),
+			Code:    "MISSING_INVALID_VALUE",
+		})
+	case config.NameMismatch:
+		result.AddError(ValidationError{
+			Field:   "@type",
+			Message: fmt.Sprintf("Object type field '%s' does not match resource type '%s'", objType, resourceDef.Name),
+			Code:    "MISSING_INVALID_VALUE",
+		})
+	}
+
+	// Check fields required on all persisted TMF objects (e.g., id, href)
+	for _, requiredField := range config.RequiredFieldsForAllObjects {
+		if !obj.HasField(requiredField) {
+			result.AddError(ValidationError{
+				Field:   requiredField,
+				Message: fmt.Sprintf("Required field '%s' is missing", requiredField),
+				Code:    "MISSING_REQUIRED_FIELD",
+			})
+		}
+	}
+
+	// Validate id conforms to urn:ngsi-ld:<kebab-type>:<unique-part> and matches resourceDef.Name.
+	if id := obj.ID(); id != "" {
+		idRes, err := config.ResourceFromURN(id)
+		if err != nil {
+			result.AddError(ValidationError{
+				Field:   "id",
+				Message: fmt.Sprintf("Object id '%s' is not a valid NGSI-LD URN: %v", id, err),
+				Code:    "MISSING_INVALID_VALUE",
+			})
+		} else if idRes.Name != resourceDef.Name {
+			result.AddError(ValidationError{
+				Field:   "id",
+				Message: fmt.Sprintf("Object id '%s' resolves to resource '%s', expected '%s'", id, idRes.Name, resourceDef.Name),
+				Code:    "MISSING_INVALID_VALUE",
+			})
+		}
+	}
+
+	// Check standard required fields defined by the resource schema
+	for _, requiredField := range resourceDef.RequiredFields() {
+		if !obj.HasField(requiredField) {
+			result.AddError(ValidationError{
+				Field:   requiredField,
+				Message: fmt.Sprintf("Required field '%s' is missing", requiredField),
+				Code:    "MISSING_REQUIRED_FIELD",
+			})
+		}
+	}
+
+}
+
+func (obj TMFObjectMap) validateRelatedParty(result *ValidationResult) {
+
+	// Return if the object does not require Seller nor Buyer info
+	// It is enough to check Seller info, as it is impossible to have Buyer info without it
+	if !obj.RequiresSellerInfo("") {
+		return
+	}
+
+	// Check that the object has a relatedParty object
+	relatedParties := jpath.GetList(obj, "relatedParty")
+	if len(relatedParties) == 0 {
+		// msg := "Missing " + userRole + " and " + userOperatorRole + " fields"
+		result.Errors = append(result.Errors, ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing or empty'relatedParty' object",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+
+		return
+	}
+
+	var sellerDid string
+	var sellerOperatorDid string
+	var buyerDid string
+	var buyerOperatorDid string
+
+	sellerRoleCanonical := "Seller"
+	sellerRoleLower := strings.ToLower(sellerRoleCanonical)
+	sellerOperatorRoleCanonical := "SellerOperator"
+	sellerOperatorRoleLower := strings.ToLower(sellerOperatorRoleCanonical)
+	buyerRoleCanonical := "Buyer"
+	buyerRoleLower := strings.ToLower(buyerRoleCanonical)
+	buyerOperatorRoleCanonical := "BuyerOperator"
+	buyerOperatorRoleLower := strings.ToLower(buyerOperatorRoleCanonical)
+
+	sellerRoleCount := 0
+	sellerOperatorRoleCount := 0
+	buyerRoleCount := 0
+	buyerOperatorRoleCount := 0
+
+	for _, rp := range relatedParties {
+		// Cast the entry to a map[string]any
+		rpMap, _ := rp.(map[string]any)
+		if len(rpMap) == 0 {
+			result.AddError(ValidationError{
+				Field:   "relatedParty",
+				Message: "Invalid 'relatedParty' object",
+				Code:    "INVALID_RELATED_PARTY_INFO",
+			})
+			continue
+		}
+
+		// Extract the "role" field in lowercase for case-insentitive comparison
+		rpRole, _ := rpMap["role"].(string)
+		rpRoleLower := strings.ToLower(rpRole)
+
+		// If the role of the entry is not one that we are looking for, continue the loop
+		if rpRoleLower != sellerRoleLower && rpRoleLower != sellerOperatorRoleLower && rpRoleLower != buyerRoleLower && rpRoleLower != buyerOperatorRoleLower {
+			continue
+		}
+
+		switch rpRoleLower {
+		case sellerRoleLower:
+			sellerRoleCount++
+
+			// Check for canonical name in sellerRole
+			switch MatchCanonical(rpRole, sellerRoleCanonical) {
+			case NameExact:
+				// Valid as-is.
+			case NameWrongCase:
+				result.AddWarning(ValidationWarning{
+					Field:   "relatedParty",
+					Message: fmt.Sprintf("Related party role '%s' has non-canonical case, setting it to '%s'", rpRole, sellerRoleCanonical),
+					Code:    "CASE_FIXED_VALUE",
+				})
+				rpMap["role"] = sellerRoleCanonical
+			}
+
+			sellerDid, _ = rpMap["name"].(string)
+			if sellerDid == "" {
+				result.AddError(ValidationError{
+					Field:   "relatedParty",
+					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'Seller' role",
+					Code:    "MISSING_RELATED_PARTY_INFO",
+				})
+			}
+		case sellerOperatorRoleLower:
+			sellerOperatorRoleCount++
+
+			// Check for canonical name in sellerOperatorRole
+			switch MatchCanonical(rpRole, sellerOperatorRoleCanonical) {
+			case NameExact:
+				// Valid as-is.
+			case NameWrongCase:
+				result.AddWarning(ValidationWarning{
+					Field:   "relatedParty",
+					Message: fmt.Sprintf("Related party role '%s' has non-canonical case, setting it to '%s'", rpRole, sellerOperatorRoleCanonical),
+					Code:    "CASE_FIXED_VALUE",
+				})
+				rpMap["role"] = sellerOperatorRoleCanonical
+			}
+
+			sellerOperatorDid, _ = rpMap["name"].(string)
+			if sellerOperatorDid == "" {
+				result.AddError(ValidationError{
+					Field:   "relatedParty",
+					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'SellerOperator' role",
+					Code:    "MISSING_RELATED_PARTY_INFO",
+				})
+			}
+		case buyerRoleLower:
+			buyerRoleCount++
+
+			// Check for canonical name in buyerRole
+			switch MatchCanonical(rpRole, buyerRoleCanonical) {
+			case NameExact:
+				// Valid as-is.
+			case NameWrongCase:
+				result.AddWarning(ValidationWarning{
+					Field:   "relatedParty",
+					Message: fmt.Sprintf("Related party role '%s' has non-canonical case, setting it to '%s'", rpRole, buyerRoleCanonical),
+					Code:    "CASE_FIXED_VALUE",
+				})
+				rpMap["role"] = buyerRoleCanonical
+			}
+
+			buyerDid, _ = rpMap["name"].(string)
+			if buyerDid == "" {
+				result.AddError(ValidationError{
+					Field:   "relatedParty",
+					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'Buyer' role",
+					Code:    "MISSING_RELATED_PARTY_INFO",
+				})
+			}
+		case buyerOperatorRoleLower:
+			buyerOperatorRoleCount++
+
+			// Check for canonical name in buyerOperatorRole
+			switch MatchCanonical(rpRole, buyerOperatorRoleCanonical) {
+			case NameExact:
+				// Valid as-is.
+			case NameWrongCase:
+				result.AddWarning(ValidationWarning{
+					Field:   "relatedParty",
+					Message: fmt.Sprintf("Related party role '%s' has non-canonical case, setting it to '%s'", rpRole, buyerOperatorRoleCanonical),
+					Code:    "CASE_FIXED_VALUE",
+				})
+				rpMap["role"] = buyerOperatorRoleCanonical
+			}
+
+			buyerOperatorDid, _ = rpMap["name"].(string)
+			if buyerOperatorDid == "" {
+				result.AddError(ValidationError{
+					Field:   "relatedParty",
+					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'BuyerOperator' role",
+					Code:    "MISSING_RELATED_PARTY_INFO",
+				})
+			}
+		}
+
+	}
+
+	// Set the error depending on what we have found for Seller and SellerOperator
+	if sellerDid == "" && sellerOperatorDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'Seller' and 'SellerOperator' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	} else if sellerDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'Seller' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	} else if sellerOperatorDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'SellerOperator' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	}
+
+	// Check that we have the correct number of Seller and SellerOperator entries
+	if sellerRoleCount > 1 {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Too many 'relatedParty' entries for 'Seller' role",
+			Code:    "TOO_MANY_RELATED_PARTY_INFO",
+		})
+	}
+	if sellerOperatorRoleCount > 1 {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Too many 'relatedParty' entries for 'SellerOperator' role",
+			Code:    "TOO_MANY_RELATED_PARTY_INFO",
+		})
+	}
+
+	if !obj.RequiresBuyerInfo() {
+		return
+	}
+
+	// Set the error depending on what we have found for Buyer and BuyerOperator
+	if buyerDid == "" && buyerOperatorDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'Buyer' and 'BuyerOperator' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	} else if buyerDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'Buyer' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	} else if buyerOperatorDid == "" {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Missing 'relatedParty' info for 'BuyerOperator' role",
+			Code:    "MISSING_RELATED_PARTY_INFO",
+		})
+	}
+
+	// Check that we have the correct number of Buyer and BuyerOperator entries
+	if buyerRoleCount > 1 {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Too many 'relatedParty' entries for 'Buyer' role",
+			Code:    "TOO_MANY_RELATED_PARTY_INFO",
+		})
+	}
+	if buyerOperatorRoleCount > 1 {
+		result.AddError(ValidationError{
+			Field:   "relatedParty",
+			Message: "Too many 'relatedParty' entries for 'BuyerOperator' role",
+			Code:    "TOO_MANY_RELATED_PARTY_INFO",
+		})
+	}
+
 }
 
 // ValidateRelatedPartyEntries validates that every entry in relatedParty and engagedParty
@@ -158,298 +543,6 @@ func hasNonEmptyString(m map[string]any, key string) bool {
 	return ok && strings.TrimSpace(val) != ""
 }
 
-func (obj TMFObjectMap) ValidateCreate(resourceName string) ValidationResult {
-	result := ValidationResult{
-		ObjectID:   obj.ID(),
-		ObjectType: resourceName,
-		Valid:      true,
-		Timestamp:  time.Now(),
-	}
-
-	// Validate required fields
-	obj.validateRequiredFieldsCreate(resourceName, &result)
-
-	// Validate related party requirements
-	obj.validateRelatedParty(&result)
-
-	// Determine overall validity (object is valid if it has zero validation errors)
-	result.Valid = len(result.Errors) == 0
-
-	return result
-}
-
-// validateRequiredFields checks if all required fields are present and optionally fixes them
-func (obj TMFObjectMap) validateRequiredFieldsCreate(resourceName string, result *ValidationResult) {
-
-	// Special processing for the object type: check that the object matches the resourceName and fix the object if needed.
-	objType := obj.Type()
-	if objType != "" {
-		// If the object type is specified, it must match the resourceName passed by the caller
-		field := "@type"
-		if !strings.EqualFold(resourceName, objType) {
-			result.Errors = append(result.Errors, ValidationError{
-				Field:   field,
-				Message: fmt.Sprintf("Object type field '%s' does not match resource type '%s'", objType, resourceName),
-				Code:    "MISSING_INVALID_VALUE",
-			})
-		}
-
-	} else {
-		// No object type in the object, set it to the resourceName
-		field := "@type"
-		result.Warnings = append(result.Warnings, ValidationWarning{
-			Field:   field,
-			Message: fmt.Sprintf("Recommended field '%s' is missing, setting it to %s", field, resourceName),
-			Code:    "MISSING_RECOMMENDED_FIELD",
-		})
-		obj.SetType(resourceName)
-	}
-
-	// Generate the warnings for the recommended fields
-	for _, field := range config.RecommendedFieldsForAllObjects {
-		if !obj.HasField(field) {
-			result.Warnings = append(result.Warnings, ValidationWarning{
-				Field:   field,
-				Message: fmt.Sprintf("Recommended field '%s' is missing", field),
-				Code:    "MISSING_RECOMMENDED_FIELD",
-			})
-		}
-	}
-
-}
-
-func (obj TMFObjectMap) validateRequiredFields(resourceName string, result *ValidationResult) {
-
-	// Special processiong for the object type: check that the object matches the resourceName and fix the object if needed.
-	objType := obj.Type()
-	if objType != "" {
-		// If the object type is specified, it must match the resourceName passed by the caller
-		field := "@type"
-		if !strings.EqualFold(resourceName, objType) {
-			result.Errors = append(result.Errors, ValidationError{
-				Field:   field,
-				Message: fmt.Sprintf("Object type field '%s' does not match resource type '%s'", objType, resourceName),
-				Code:    "MISSING_INVALID_VALUE",
-			})
-		}
-
-	} else {
-		// No object type in the object, set it to the resourceName
-		field := "@type"
-		result.Warnings = append(result.Warnings, ValidationWarning{
-			Field:   field,
-			Message: fmt.Sprintf("Recommended field '%s' is missing, setting it to %s", field, resourceName),
-			Code:    "MISSING_RECOMMENDED_FIELD",
-		})
-		obj.SetType(resourceName)
-	}
-
-	// This checks the fields that are required for all objects
-	for _, field := range config.RequiredFieldsForAllObjects {
-		if !obj.HasField(field) {
-			result.Errors = append(result.Errors, ValidationError{
-				Field:   field,
-				Message: fmt.Sprintf("Required field '%s' is missing", field),
-				Code:    "MISSING_REQUIRED_FIELD",
-			})
-		}
-	}
-
-	// Generate the warnings for the recommended fields
-	for _, field := range config.RecommendedFieldsForAllObjects {
-		if !obj.HasField(field) {
-			result.Warnings = append(result.Warnings, ValidationWarning{
-				Field:   field,
-				Message: fmt.Sprintf("Recommended field '%s' is missing", field),
-				Code:    "MISSING_RECOMMENDED_FIELD",
-			})
-		}
-	}
-
-}
-
-func (obj TMFObjectMap) validateRelatedParty(result *ValidationResult) {
-
-	// Return if the object does not require Seller nor Buyer info
-	// It is enough to check Seller info, as it is impossible to have Buyer info without it
-	if !obj.RequiresSellerInfo("") {
-		return
-	}
-
-	// Check that the object has a relatedParty object
-	relatedParties := jpath.GetList(obj, "relatedParty")
-	if len(relatedParties) == 0 {
-		// msg := "Missing " + userRole + " and " + userOperatorRole + " fields"
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' object",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-
-		return
-	}
-
-	var sellerDid string
-	var sellerOperatorDid string
-	var buyerDid string
-	var buyerOperatorDid string
-
-	sellerRole := strings.ToLower("Seller")
-	sellerOperatorRole := strings.ToLower("SellerOperator")
-	buyerRole := strings.ToLower("Buyer")
-	buyerOperatorRole := strings.ToLower("BuyerOperator")
-
-	sellerRoleCount := 0
-	sellerOperatorRoleCount := 0
-	buyerRoleCount := 0
-	buyerOperatorRoleCount := 0
-
-	for _, rp := range relatedParties {
-		// Cast the entry to a map[string]any
-		rpMap, _ := rp.(map[string]any)
-		if len(rpMap) == 0 {
-			result.Errors = append(result.Errors, ValidationError{
-				Field:   "relatedParty",
-				Message: "Invalid 'relatedParty' object",
-				Code:    "INVALID_RELATED_PARTY_INFO",
-			})
-			return
-		}
-
-		// Extract the "role" field in lowercase for case-insentitive comparison
-		rpRole, _ := rpMap["role"].(string)
-		rpRole = strings.ToLower(rpRole)
-
-		// If the role of the entry is not one that we are looking for, continue the loop
-		if rpRole != sellerRole && rpRole != sellerOperatorRole && rpRole != buyerRole && rpRole != buyerOperatorRole {
-			continue
-		}
-
-		switch rpRole {
-		case sellerRole:
-			sellerRoleCount++
-			sellerDid, _ = rpMap["name"].(string)
-			if sellerDid == "" {
-				result.Errors = append(result.Errors, ValidationError{
-					Field:   "relatedParty",
-					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'Seller' role",
-					Code:    "MISSING_RELATED_PARTY_INFO",
-				})
-			}
-		case sellerOperatorRole:
-			sellerOperatorRoleCount++
-			sellerOperatorDid, _ = rpMap["name"].(string)
-			if sellerOperatorDid == "" {
-				result.Errors = append(result.Errors, ValidationError{
-					Field:   "relatedParty",
-					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'SellerOperator' role",
-					Code:    "MISSING_RELATED_PARTY_INFO",
-				})
-			}
-		case buyerRole:
-			buyerRoleCount++
-			buyerDid, _ = rpMap["name"].(string)
-			if buyerDid == "" {
-				result.Errors = append(result.Errors, ValidationError{
-					Field:   "relatedParty",
-					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'Buyer' role",
-					Code:    "MISSING_RELATED_PARTY_INFO",
-				})
-			}
-		case buyerOperatorRole:
-			buyerOperatorRoleCount++
-			buyerOperatorDid, _ = rpMap["name"].(string)
-			if buyerOperatorDid == "" {
-				result.Errors = append(result.Errors, ValidationError{
-					Field:   "relatedParty",
-					Message: "Missing or invalid 'name' field in 'relatedParty' object for 'BuyerOperator' role",
-					Code:    "MISSING_RELATED_PARTY_INFO",
-				})
-			}
-		}
-
-	}
-
-	// Set the error depending on what we have found for Seller and SellerOperator
-	if sellerDid == "" && sellerOperatorDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'Seller' and 'SellerOperator' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	} else if sellerDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'Seller' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	} else if sellerOperatorDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'SellerOperator' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	}
-
-	// Check that we have the correct number of Seller and SellerOperator entries
-	if sellerRoleCount > 1 {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Too many 'relatedParty' entries for 'Seller' role",
-			Code:    "TOO_MANY_RELATED_PARTY_INFO",
-		})
-	}
-	if sellerOperatorRoleCount > 1 {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Too many 'relatedParty' entries for 'SellerOperator' role",
-			Code:    "TOO_MANY_RELATED_PARTY_INFO",
-		})
-	}
-
-	if !obj.RequiresBuyerInfo() {
-		return
-	}
-
-	// Set the error depending on what we have found for Buyer and BuyerOperator
-	if buyerDid == "" && buyerOperatorDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'Buyer' and 'BuyerOperator' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	} else if buyerDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'Buyer' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	} else if buyerOperatorDid == "" {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Missing 'relatedParty' info for 'BuyerOperator' role",
-			Code:    "MISSING_RELATED_PARTY_INFO",
-		})
-	}
-
-	// Check that we have the correct number of Buyer and BuyerOperator entries
-	if buyerRoleCount > 1 {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Too many 'relatedParty' entries for 'Buyer' role",
-			Code:    "TOO_MANY_RELATED_PARTY_INFO",
-		})
-	}
-	if buyerOperatorRoleCount > 1 {
-		result.Errors = append(result.Errors, ValidationError{
-			Field:   "relatedParty",
-			Message: "Too many 'relatedParty' entries for 'BuyerOperator' role",
-			Code:    "TOO_MANY_RELATED_PARTY_INFO",
-		})
-	}
-
-}
-
 // ToTMFRecord converts the object to its storage representation to save it in the local database
 // It gets some keys to make efficient SQL queries, and the object is stored as JSON
 func (obj TMFObjectMap) ToTMFRecord(resourceName string) *TMFRecord {
@@ -457,7 +550,11 @@ func (obj TMFObjectMap) ToTMFRecord(resourceName string) *TMFRecord {
 	id := obj.ID()
 	objectType := obj.Type()
 	if objectType == "" {
-		objectType = resourceName
+		if idRes, err := config.ResourceFromURN(id); err == nil {
+			objectType = idRes.Name
+		} else {
+			objectType = resourceName
+		}
 	}
 	version := obj.Version()
 	// TODO: support for v5 API
@@ -471,18 +568,19 @@ func (obj TMFObjectMap) ToTMFRecord(resourceName string) *TMFRecord {
 	now := time.Now().Unix()
 
 	o := &TMFRecord{
-		ID:             id,
-		Type:           objectType,
-		Version:        version,
-		APIVersion:     apiVersion,
-		Seller:         seller,
-		SellerOperator: sellerOperator,
-		Buyer:          buyer,
-		BuyerOperator:  buyerOperator,
-		LastUpdate:     lastUpdate,
-		Content:        content,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		id:             id,
+		objectType:     objectType,
+		version:        version,
+		apiVersion:     apiVersion,
+		seller:         seller,
+		sellerOperator: sellerOperator,
+		buyer:          buyer,
+		buyerOperator:  buyerOperator,
+		lastUpdate:     lastUpdate,
+		content:        content,
+		contentHash:    HashCanonicalJSON(content),
+		createdAt:      now,
+		updatedAt:      now,
 	}
 	return o
 }

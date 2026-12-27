@@ -8,15 +8,38 @@ import (
 
 // ValidationResult represents the result of validating a single object
 type ValidationResult struct {
-	ObjectID      string              `json:"object_id"`
-	Href          string              `json:"href"`
-	ObjectType    string              `json:"object_type"`
-	Valid         bool                `json:"-"`
+	ObjectID      string              `json:"object_id,omitempty"`
+	Href          string              `json:"href,omitempty"`
+	ObjectType    string              `json:"object_type,omitempty"`
+	Valid         bool                `json:"valid"`
 	Errors        []ValidationError   `json:"errors,omitempty"`
-	Warnings      []ValidationWarning `json:"-"`
-	ErrorsFixed   []ValidationError   `json:"-"`
-	WarningsFixed []ValidationWarning `json:"-"`
+	Warnings      []ValidationWarning `json:"warnings,omitempty"`
+	WarningsFixed []ValidationWarning `json:"warnings_fixed,omitempty"`
 	Timestamp     time.Time           `json:"-"`
+}
+
+// HasMessages reports whether the validation result contains any errors, warnings, or fixed warnings.
+func (v *ValidationResult) HasMessages() bool {
+	if v == nil {
+		return false
+	}
+	return len(v.Errors) > 0 || len(v.Warnings) > 0 || len(v.WarningsFixed) > 0
+}
+
+func (v *ValidationResult) AddError(e ValidationError) {
+	v.Errors = append(v.Errors, e)
+}
+
+func (v *ValidationResult) AddWarning(w ValidationWarning) {
+	v.Warnings = append(v.Warnings, w)
+}
+
+func (v *ValidationResult) AddWarningFixed(w ValidationWarning) {
+	v.WarningsFixed = append(v.WarningsFixed, w)
+}
+
+func (v *ValidationResult) IsValid() bool {
+	return len(v.Errors) == 0
 }
 
 // ValidationError represents a validation error

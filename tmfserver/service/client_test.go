@@ -51,7 +51,7 @@ func TestURLProcessing(t *testing.T) {
 
 }
 
-const validOfferingResponse = `{"id":"1","href":"/tmf-api/productCatalogManagement/v4/productOffering/1","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`
+const validOfferingResponse = `{"id":"urn:ngsi-ld:product-offering:1","href":"urn:ngsi-ld:product-offering:1","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`
 
 func TestTMFClient_URLConstruction(t *testing.T) {
 	var (
@@ -365,21 +365,24 @@ func TestTMFClient_TMFGet(t *testing.T) {
 
 	t.Run("success without token and without lastUpdate or relatedParty", func(t *testing.T) {
 		respStatus = http.StatusOK
-		respPayload = `{"id":"id/1?x=2","name":"minimal"}`
+		respPayload = `{"id":"urn:ngsi-ld:product-offering:id/1?x=2","name":"minimal"}`
 		req := &Request{
 			ResourceName: "productOffering",
 			APIfamily:    "productCatalogManagement",
-			ID:           "id/1?x=2",
+			ID:           "urn:ngsi-ld:product-offering:id/1?x=2",
 		}
 
 		obj, err := c.TMFGet(ctx, req)
 		if err != nil {
 			t.Fatalf("TMFGet unexpected error: %v", err)
 		}
-		if obj == nil || obj.ID() != "id/1?x=2" {
+		if obj == nil || obj.ID() != "urn:ngsi-ld:product-offering:id/1?x=2" {
 			t.Fatalf("unexpected object: %+v", obj)
 		}
-		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/id%2F1%3Fx=2"
+		if obj.Type() != "productOffering" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "productOffering")
+		}
+		const wantPath = "/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:id%2F1%3Fx=2"
 		if gotEscPath != wantPath {
 			t.Errorf("EscapedPath = %q, want %q", gotEscPath, wantPath)
 		}
@@ -399,19 +402,42 @@ func TestTMFClient_TMFGet(t *testing.T) {
 
 	t.Run("sets Bearer token when provided", func(t *testing.T) {
 		respStatus = http.StatusOK
-		respPayload = `{"id":"1","name":"with-auth"}`
+		respPayload = `{"id":"urn:ngsi-ld:product-offering:1","name":"with-auth"}`
 		req := &Request{
 			ResourceName: "productOffering",
 			APIfamily:    "productCatalogManagement",
-			ID:           "1",
+			ID:           "urn:ngsi-ld:product-offering:1",
 		}
 		req.AuthUser.AccessToken = "secret-token"
 
-		if _, err := c.TMFGet(ctx, req); err != nil {
+		obj, err := c.TMFGet(ctx, req)
+		if err != nil {
 			t.Fatalf("TMFGet unexpected error: %v", err)
+		}
+		if obj.Type() != "productOffering" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "productOffering")
 		}
 		if gotAuth != "Bearer secret-token" {
 			t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer secret-token")
+		}
+	})
+
+	t.Run("rejects non-URN id or mismatched @type", func(t *testing.T) {
+		req := &Request{
+			ResourceName: "productOffering",
+			APIfamily:    "productCatalogManagement",
+			ID:           "urn:ngsi-ld:product-offering:bad",
+		}
+
+		respStatus = http.StatusOK
+		respPayload = `{"id":"bad-id","name":"no urn"}`
+		if _, err := c.TMFGet(ctx, req); err == nil {
+			t.Fatalf("expected error for non-URN id")
+		}
+
+		respPayload = `{"id":"urn:ngsi-ld:product-offering:bad","@type":"category","name":"wrong type"}`
+		if _, err := c.TMFGet(ctx, req); err == nil {
+			t.Fatalf("expected error for mismatched @type")
 		}
 	})
 
@@ -613,13 +639,14 @@ func (s *stubDeleteStorer) DeleteObject(_ *types.Request, id, _ string) error {
 
 func TestDeleteTMFObject_RemoteErrors(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	const deleteID = "urn:ngsi-ld:product-offering:obj-1"
 	cachedRecord := repository.NewTMFRecord(
-		"obj-1",
+		deleteID,
 		"productOffering",
 		"1.0",
 		"v4",
 		now,
-		[]byte(`{"id":"obj-1","href":"/tmf-api/productCatalogManagement/v4/productOffering/obj-1","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`),
+		[]byte(`{"@type":"productOffering","id":"`+deleteID+`","href":"`+deleteID+`","name":"offer","relatedParty":[{"role":"Seller","name":"did:elsi:seller"},{"role":"SellerOperator","name":"did:elsi:op"}]}`),
 	)
 
 	makeSvc := func(t *testing.T, serverURL string, storer *stubDeleteStorer) *Service {
@@ -652,7 +679,7 @@ func TestDeleteTMFObject_RemoteErrors(t *testing.T) {
 			APIfamily:    "productCatalogManagement",
 			APIVersion:   "v4",
 			ResourceName: "productOffering",
-			ID:           "obj-1",
+			ID:           deleteID,
 		}
 		r.AuthUser.IsAuthenticated = true
 		r.AuthUser.ProductDeletePower = true
@@ -679,7 +706,7 @@ func TestDeleteTMFObject_RemoteErrors(t *testing.T) {
 		if _, ok := resp.Body.(*ApiError); !ok {
 			t.Errorf("expected *ApiError body (not []byte), got %T", resp.Body)
 		}
-		if storer.deleteCalls != 1 || storer.deletedID != "obj-1" {
+		if storer.deleteCalls != 1 || storer.deletedID != deleteID {
 			t.Errorf("expected local stale record eviction, got deleteCalls=%d deletedID=%q", storer.deleteCalls, storer.deletedID)
 		}
 	})
@@ -724,13 +751,13 @@ func TestDeleteTMFObject_RemoteErrors(t *testing.T) {
 		if resp.StatusCode != http.StatusNoContent || resp.Body != nil {
 			t.Errorf("expected (204, nil), got (%d, %#v)", resp.StatusCode, resp.Body)
 		}
-		if gotPath != "/tmf-api/productCatalogManagement/v4/productOffering/obj-1" {
+		if gotPath != "/tmf-api/productCatalogManagement/v4/productOffering/"+deleteID {
 			t.Errorf("unexpected DELETE path: %q", gotPath)
 		}
 		if len(gotQuery) != 0 {
 			t.Errorf("expected no query params on DELETE, got %v", gotQuery)
 		}
-		if storer.deleteCalls != 1 || storer.deletedID != "obj-1" {
+		if storer.deleteCalls != 1 || storer.deletedID != deleteID {
 			t.Errorf("expected local delete of obj-1, got deleteCalls=%d deletedID=%q", storer.deleteCalls, storer.deletedID)
 		}
 	})
@@ -809,8 +836,27 @@ func TestListRemoteObjects_Unified(t *testing.T) {
 	if gotQuery.Has("fields") {
 		t.Errorf("expected fields stripped upstream, got query=%v", gotQuery)
 	}
-	if !qp.Has("fields") || !qp.Has("offset") || !qp.Has("limit") {
+	if gotQuery.Get("sort") != "id" {
+		t.Errorf("expected default sort=id upstream, got %q", gotQuery.Get("sort"))
+	}
+	if !qp.Has("fields") || !qp.Has("offset") || !qp.Has("limit") || qp.Has("sort") {
 		t.Errorf("req.QueryParams was mutated: %v", qp)
+	}
+
+	// Verify explicit caller-provided sort is preserved upstream.
+	reqExplicitSort := &Request{
+		Method:       http.MethodGet,
+		Action:       ActionLIST,
+		APIfamily:    "productCatalogManagement",
+		APIVersion:   "v4",
+		ResourceName: "productOffering",
+		QueryParams:  url.Values{"sort": {"-name"}, "limit": {"10"}},
+	}
+	if _, _, _, err := svc.listRemoteObjects(context.Background(), reqExplicitSort, false); err != nil {
+		t.Fatalf("listRemoteObjects(explicit sort) failed: %v", err)
+	}
+	if gotQuery.Get("sort") != "-name" {
+		t.Errorf("expected explicit sort=-name preserved upstream, got %q", gotQuery.Get("sort"))
 	}
 
 	// 2. checkAuth=true with AccessToken: sends Bearer token and filters unauthorized object.
@@ -846,7 +892,7 @@ func TestListTMFObjects_ProxyRetrieveLocalFirst(t *testing.T) {
 
 	const (
 		offeringJSON = `[{"id":"urn:ngsi-ld:product-offering:pub-1","href":"urn:ngsi-ld:product-offering:pub-1","@type":"productOffering","name":"Public Offer","lifecycleStatus":"Launched","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"}]}]`
-		orderJSON    = `[{"id":"urn:ngsi-ld:product-order:priv-1","href":"urn:ngsi-ld:product-order:priv-1","@type":"productOrder","description":"Private Order","lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-BUYER1","name":"did:elsi:VATES-BUYER1","role":"Buyer","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"BuyerOperator","@referredType":"Organization"}]}]`
+		orderJSON    = `[{"id":"urn:ngsi-ld:product-order:priv-1","href":"urn:ngsi-ld:product-order:priv-1","@type":"productOrder","description":"Private Order","productOrderItem":[{"id":"1","action":"add"}],"lastUpdate":"2026-12-20T00:00:00Z","relatedParty":[{"id":"urn:ngsi-ld:organization:did:elsi:VATES-SELLER1","name":"did:elsi:VATES-SELLER1","role":"Seller","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"SellerOperator","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-BUYER1","name":"did:elsi:VATES-BUYER1","role":"Buyer","@referredType":"Organization"},{"id":"urn:ngsi-ld:organization:did:elsi:VATES-OP","name":"did:elsi:VATES-OP","role":"BuyerOperator","@referredType":"Organization"}]}]`
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

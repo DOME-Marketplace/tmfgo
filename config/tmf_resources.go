@@ -57,11 +57,80 @@ type Resource struct {
 }
 
 func (res *Resource) ActionDefinition(action string) *Action {
+	if res == nil {
+		return nil
+	}
 	return res.Actions[action]
 }
 
 func (res *Resource) HasField(field string) bool {
+	if res == nil {
+		return false
+	}
 	return slices.Contains(res.fields, field)
+}
+
+func (res *Resource) RequiredFields() []string {
+	if res == nil {
+		return nil
+	}
+	if act := res.Actions["CREATE"]; act != nil {
+		return act.Required
+	}
+	if act := res.Actions["UPDATE"]; act != nil {
+		return act.Required
+	}
+	return nil
+}
+
+// NameMatch classifies how an object's @type compares to Resource.Name.
+type NameMatch uint8
+
+const (
+	NameMismatch  NameMatch = iota // Completely different from Resource.Name (or nil Resource)
+	NameEmpty                      // Actual value is empty
+	NameWrongCase                  // Matches Resource.Name ignoring case, but with different casing
+	NameExact                      // Exact match with Resource.Name
+)
+
+// MatchName compares actual against the resource's canonical Name.
+func (res *Resource) MatchName(actual string) NameMatch {
+	if res == nil {
+		return NameMismatch
+	}
+	switch {
+	case actual == "":
+		return NameEmpty
+	case actual == res.Name:
+		return NameExact
+	case strings.EqualFold(actual, res.Name):
+		return NameWrongCase
+	default:
+		return NameMismatch
+	}
+}
+
+// ResourceFromURN parses a DOME/ISBE NGSI-LD URN of the form:
+// urn:ngsi-ld:<kebab-resource-type>:<unique-part>
+// and returns its canonical *Resource definition.
+func ResourceFromURN(urn string) (*Resource, error) {
+	if !strings.HasPrefix(urn, "urn:ngsi-ld:") {
+		return nil, errl.Errorf("missing urn:ngsi-ld: prefix")
+	}
+	if strings.ContainsAny(urn, " \t\r\n") {
+		return nil, errl.Errorf("URN contains whitespace")
+	}
+	rest := strings.TrimPrefix(urn, "urn:ngsi-ld:")
+	kebabType, uniquePart, ok := strings.Cut(rest, ":")
+	if !ok || kebabType == "" || uniquePart == "" {
+		return nil, errl.Errorf("invalid NGSI-LD URN format: %q", urn)
+	}
+	normalized := strings.ReplaceAll(kebabType, "-", "")
+	rd := ResourceDefinition(normalized)
+	if rd == nil {
+		return nil, errl.Errorf("unknown resource type %q in URN %q", kebabType, urn)
+	}
+	return rd, nil
 }
 
 type Resources map[string]*Resource
@@ -113,17 +182,13 @@ func ParseActionDefinitions() {
 			panic(errl.Errorf("failed to join path: %w", err))
 		}
 
-		nameLowercase := strings.ToLower(resourceName)
-		if nameLowercase != resourceName {
-			// Add an entry for the resource with its name in lowercase to allow case-insensitive lookups.
-			tmfResourcesLowercase[nameLowercase] = resource
-		}
+		// Always index by lowercase name so ResourceDefinition handles any casing.
+		tmfResourcesLowercase[strings.ToLower(resourceName)] = resource
 
-		for _, action := range resource.Actions {
-			// The CREATE action contains the list of all fields for the resource.
-			if action.Action == "CREATE" {
-				resource.fields = action.Fields
-			}
+		if act := resource.Actions["CREATE"]; act != nil {
+			resource.fields = act.Fields
+		} else if act := resource.Actions["UPDATE"]; act != nil {
+			resource.fields = act.Fields
 		}
 
 	}

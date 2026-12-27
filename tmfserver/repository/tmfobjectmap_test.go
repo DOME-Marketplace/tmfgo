@@ -217,3 +217,183 @@ func TestSetDefaultSchemaLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRequiredFields_TypeMatching(t *testing.T) {
+	t.Run("exact canonical match produces no warning or error", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "organization", "id": "urn:ngsi-ld:organization:org-1", "href": "urn:ngsi-ld:organization:org-1", "tradingName": "Acme"}
+		var res ValidationResult
+		obj.validateRequiredFields("organization", &res)
+		if len(res.Errors) != 0 || len(res.WarningsFixed) != 0 {
+			t.Errorf("unexpected errors=%v warningsFixed=%v", res.Errors, res.WarningsFixed)
+		}
+		if obj.Type() != "organization" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "organization")
+		}
+	})
+
+	t.Run("wrong case records MISSING_INVALID_VALUE error without mutating", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "ProductOffering", "id": "urn:ngsi-ld:product-offering:po-1", "href": "urn:ngsi-ld:product-offering:po-1", "name": "Offer"}
+		var res ValidationResult
+		obj.validateRequiredFields("PRODUCTOFFERING", &res)
+		if len(res.WarningsFixed) != 0 {
+			t.Errorf("unexpected warningsFixed: %+v", res.WarningsFixed)
+		}
+		if len(res.Errors) != 1 || res.Errors[0].Field != "@type" || res.Errors[0].Code != "MISSING_INVALID_VALUE" {
+			t.Errorf("expected MISSING_INVALID_VALUE error on @type, got %+v", res.Errors)
+		}
+		if obj.Type() != "ProductOffering" {
+			t.Errorf("obj.Type() should not be mutated, got %q", obj.Type())
+		}
+	})
+
+	t.Run("empty @type records MISSING_INVALID_VALUE error without mutating", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "urn:ngsi-ld:product-offering:po-1", "href": "urn:ngsi-ld:product-offering:po-1", "name": "Offer"}
+		var res ValidationResult
+		obj.validateRequiredFields("PRODUCTOFFERING", &res)
+		if len(res.WarningsFixed) != 0 {
+			t.Errorf("unexpected warningsFixed: %+v", res.WarningsFixed)
+		}
+		if len(res.Errors) != 1 || res.Errors[0].Field != "@type" || res.Errors[0].Code != "MISSING_INVALID_VALUE" {
+			t.Errorf("expected MISSING_INVALID_VALUE error on @type, got %+v", res.Errors)
+		}
+		if obj.Type() != "" {
+			t.Errorf("obj.Type() should not be mutated, got %q", obj.Type())
+		}
+	})
+
+	t.Run("mismatched @type records MISSING_INVALID_VALUE error", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "category", "id": "urn:ngsi-ld:organization:org-1", "href": "urn:ngsi-ld:organization:org-1", "tradingName": "Acme"}
+		var res ValidationResult
+		obj.validateRequiredFields("organization", &res)
+		if len(res.Errors) != 1 || res.Errors[0].Field != "@type" || res.Errors[0].Code != "MISSING_INVALID_VALUE" {
+			t.Errorf("expected MISSING_INVALID_VALUE error, got %+v", res.Errors)
+		}
+		if obj.Type() != "category" {
+			t.Errorf("mismatched obj.Type() should not be overwritten, got %q", obj.Type())
+		}
+	})
+
+	t.Run("non-URN id records MISSING_INVALID_VALUE error on id", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "organization", "id": "org-1", "href": "org-1", "tradingName": "Acme"}
+		var res ValidationResult
+		obj.validateRequiredFields("organization", &res)
+		if len(res.Errors) != 1 || res.Errors[0].Field != "id" || res.Errors[0].Code != "MISSING_INVALID_VALUE" {
+			t.Errorf("expected MISSING_INVALID_VALUE error on id, got %+v", res.Errors)
+		}
+	})
+
+	t.Run("mismatched URN resource type records MISSING_INVALID_VALUE error on id", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "organization", "id": "urn:ngsi-ld:category:1", "href": "urn:ngsi-ld:category:1", "tradingName": "Acme"}
+		var res ValidationResult
+		obj.validateRequiredFields("organization", &res)
+		if len(res.Errors) != 1 || res.Errors[0].Field != "id" || res.Errors[0].Code != "MISSING_INVALID_VALUE" {
+			t.Errorf("expected MISSING_INVALID_VALUE error on id, got %+v", res.Errors)
+		}
+	})
+
+	t.Run("missing id and href produce MISSING_REQUIRED_FIELD errors", func(t *testing.T) {
+		obj := TMFObjectMap{"@type": "organization", "tradingName": "Acme"}
+		var res ValidationResult
+		obj.validateRequiredFields("organization", &res)
+		if len(res.Errors) != 2 {
+			t.Fatalf("expected 2 errors for missing id and href, got %+v", res.Errors)
+		}
+		if res.Errors[0].Field != "id" || res.Errors[1].Field != "href" {
+			t.Errorf("expected missing id and href errors, got %+v", res.Errors)
+		}
+	})
+}
+
+func TestNormalizeTypeFromID(t *testing.T) {
+	t.Run("derives canonical type when empty", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "urn:ngsi-ld:product-offering:po-1"}
+		if err := obj.NormalizeTypeFromID("productOffering"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if obj.Type() != "productOffering" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "productOffering")
+		}
+	})
+
+	t.Run("normalizes wrong case silently", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "urn:ngsi-ld:organization:org-1", "@type": "Organization"}
+		if err := obj.NormalizeTypeFromID(""); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if obj.Type() != "organization" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "organization")
+		}
+	})
+
+	t.Run("errors on conflicting @type without mutating", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "urn:ngsi-ld:organization:org-1", "@type": "category"}
+		if err := obj.NormalizeTypeFromID("organization"); err == nil {
+			t.Fatalf("expected error for conflicting @type")
+		}
+		if obj.Type() != "category" {
+			t.Errorf("conflicting @type should not be overwritten, got %q", obj.Type())
+		}
+	})
+
+	t.Run("errors on non-URN id", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "org-1"}
+		if err := obj.NormalizeTypeFromID("organization"); err == nil {
+			t.Fatalf("expected error for non-URN id")
+		}
+	})
+
+	t.Run("errors when URN mismatches expectedResource", func(t *testing.T) {
+		obj := TMFObjectMap{"id": "urn:ngsi-ld:category:cat-1"}
+		if err := obj.NormalizeTypeFromID("organization"); err == nil {
+			t.Fatalf("expected error for mismatched expectedResource")
+		}
+	})
+}
+
+func TestNewRemoteAndClientTMFObjectMapFromBytes(t *testing.T) {
+	t.Run("remote derives @type from id", func(t *testing.T) {
+		obj, err := NewRemoteTMFObjectMapFromBytes("productOffering", []byte(`{"id":"urn:ngsi-ld:product-offering:po-1","name":"Offer"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if obj.Type() != "productOffering" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "productOffering")
+		}
+	})
+
+	t.Run("remote rejects non-URN id", func(t *testing.T) {
+		if _, err := NewRemoteTMFObjectMapFromBytes("productOffering", []byte(`{"id":"po-1","name":"Offer"}`)); err == nil {
+			t.Fatalf("expected error for non-URN id")
+		}
+	})
+
+	t.Run("remote rejects mismatched @type", func(t *testing.T) {
+		if _, err := NewRemoteTMFObjectMapFromBytes("organization", []byte(`{"id":"urn:ngsi-ld:organization:1","@type":"category"}`)); err == nil {
+			t.Fatalf("expected error for mismatched @type")
+		}
+	})
+
+	t.Run("client normalizes missing and wrong-case @type without id", func(t *testing.T) {
+		obj, err := NewClientTMFObjectMapFromBytes("productOffering", []byte(`{"name":"Offer"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if obj.Type() != "productOffering" {
+			t.Errorf("obj.Type() = %q, want %q", obj.Type(), "productOffering")
+		}
+
+		obj2, err := NewClientTMFObjectMapFromBytes("productOffering", []byte(`{"@type":"ProductOffering","name":"Offer"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if obj2.Type() != "productOffering" {
+			t.Errorf("obj2.Type() = %q, want %q", obj2.Type(), "productOffering")
+		}
+	})
+
+	t.Run("client rejects mismatched @type", func(t *testing.T) {
+		if _, err := NewClientTMFObjectMapFromBytes("organization", []byte(`{"@type":"category"}`)); err == nil {
+			t.Fatalf("expected error for mismatched @type")
+		}
+	})
+}

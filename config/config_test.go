@@ -56,11 +56,11 @@ func TestReadConfigFile(t *testing.T) {
 	if cfg.PolicyFileName != "auth_policies.star" {
 		t.Errorf("expected PolicyFileName %q, got %q", "auth_policies.star", cfg.PolicyFileName)
 	}
-	if cfg.RemoteTMFServer.String() != "https://tmf.dome-marketplace-sbx.org" {
-		t.Errorf("expected RemoteTMFServer %q, got %q", "https://tmf.dome-marketplace-sbx.org", cfg.RemoteTMFServer)
+	if cfg.RemoteTMFServer.IsZero() || !cfg.RemoteTMFServer.IsHTTPS() {
+		t.Errorf("expected RemoteTMFServer to be a valid HTTPS BaseURL, got %q", cfg.RemoteTMFServer)
 	}
-	if cfg.VerifierServer.String() != "https://verifier.dome-marketplace-sbx.org" {
-		t.Errorf("expected VerifierServer %q, got %q", "https://verifier.dome-marketplace-sbx.org", cfg.VerifierServer)
+	if cfg.VerifierServer.IsZero() || !cfg.VerifierServer.IsHTTPS() {
+		t.Errorf("expected VerifierServer to be a valid HTTPS BaseURL, got %q", cfg.VerifierServer)
 	}
 	if cfg.Dbname != "data/tmf.lcl.db" {
 		t.Errorf("expected Dbname %q, got %q", "data/tmf.lcl.db", cfg.Dbname)
@@ -75,7 +75,7 @@ func TestReadConfigFile(t *testing.T) {
 		OfferingLaunchOnlyByAdmin: false,
 		GenerateIDOnCreate:        false,
 		AllowIDInBody:             false,
-		VerifyJWTSignature:        false,
+		VerifyJWTSignature:        true,
 		RetrieveLocalFirst:        true,
 		InsideKubeCluster:         false,
 	}

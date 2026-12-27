@@ -164,6 +164,9 @@ func TestRetrieveAll_FixOrganizations(t *testing.T) {
 
 		if r.Method == http.MethodGet {
 			if strings.HasSuffix(r.URL.Path, "/party/v4/organization") {
+				if r.URL.Query().Get("sort") != "id" {
+					t.Errorf("expected sort=id query param on %s, got %q", r.URL.Path, r.URL.Query().Get("sort"))
+				}
 				if r.URL.Query().Get("offset") != "0" && r.URL.Query().Get("offset") != "" {
 					w.Header().Set("X-Total-Count", "7")
 					_ = json.NewEncoder(w).Encode([]any{})
@@ -293,8 +296,8 @@ func TestRetrieveAll_FixOrganizations(t *testing.T) {
 	if err != nil || elsiID != "did:elsi:VATES-11111111A" {
 		t.Errorf("local SQLite ELSI id for %s = %q (err=%v), want did:elsi:VATES-11111111A", orgMissingID, elsiID, err)
 	}
-	if rec.LastUpdate != "2026-12-23T21:00:00Z" {
-		t.Errorf("local SQLite lastUpdate = %q, want patched timestamp", rec.LastUpdate)
+	if rec.LastUpdate() != "2026-12-23T21:00:00Z" {
+		t.Errorf("local SQLite lastUpdate = %q, want patched timestamp", rec.LastUpdate())
 	}
 
 	// 2. Non-ELSI entry preserved and did:elsi entry appended.

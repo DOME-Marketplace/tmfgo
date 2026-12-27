@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -48,6 +47,7 @@ const CreateTMFTableSQL = `CREATE TABLE IF NOT EXISTS tmf_object (
 	"buyer_operator" TEXT DEFAULT '',
 	"last_update" TEXT DEFAULT '',
 	"content" BLOB NOT NULL,
+	"content_hash" TEXT DEFAULT '',
 	"random" INTEGER DEFAULT 0,
 	"created_at" INTEGER,
 	"updated_at" INTEGER,
@@ -56,21 +56,22 @@ const CreateTMFTableSQL = `CREATE TABLE IF NOT EXISTS tmf_object (
 
 // TMFRecord represents the storage format of a generic TMForum object, associated to a record in the database.
 type TMFRecord struct {
-	ID             string           `db:"id"`
-	Type           string           `db:"type"`
-	Version        string           `db:"version"`
-	APIVersion     string           `db:"api_version"`
-	Seller         string           `db:"seller"`
-	SellerOperator string           `db:"seller_operator"`
-	Buyer          string           `db:"buyer"`
-	BuyerOperator  string           `db:"buyer_operator"`
-	LastUpdate     string           `db:"last_update"`
-	Content        []byte           `db:"content"`
-	Random         int              `db:"random"`
-	CreatedAt      int64            `db:"created_at"`
-	UpdatedAt      int64            `db:"updated_at"`
-	ContentMap     TMFObjectMap     `db:"-"`
-	Validations    ValidationResult `db:"-"`
+	id             string
+	objectType     string
+	version        string
+	apiVersion     string
+	seller         string
+	sellerOperator string
+	buyer          string
+	buyerOperator  string
+	lastUpdate     string
+	content        []byte
+	contentHash    string
+	random         int
+	createdAt      int64
+	updatedAt      int64
+	contentMap     TMFObjectMap
+	validations    ValidationResult
 }
 
 // VacuumSQL is the SQL statement to vacuum the database
@@ -230,12 +231,15 @@ func (repo *DBService) CreateObject(req *types.Request, obj *TMFRecord) error {
 	if obj == nil {
 		return errl.Errorf("object is nil")
 	}
-	slog.Debug("dbLayer: createObject", slog.String("id", obj.ID), slog.String("type", obj.Type), slog.String("version", obj.Version))
+	slog.Debug("dbLayer: createObject", slog.String("id", obj.id), slog.String("type", obj.objectType), slog.String("version", obj.version))
 
-	// Make sure timestamps are correct
+	// Make sure timestamps and content hash are correct
 	now := time.Now()
-	obj.CreatedAt = now.Unix()
-	obj.UpdatedAt = now.Unix()
+	obj.createdAt = now.Unix()
+	obj.updatedAt = now.Unix()
+	if obj.contentHash == "" {
+		obj.contentHash = ComputeContentHash(obj.content)
+	}
 
 	tx, err := repo.db.Begin()
 	if err != nil {
@@ -245,28 +249,29 @@ func (repo *DBService) CreateObject(req *types.Request, obj *TMFRecord) error {
 
 	// Execute the SQL
 	_, err = tx.Exec(`INSERT INTO tmf_object
-		(id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, content, created_at, updated_at)
-		VALUES (:id, :type, :version, :api_version, :seller, :seller_operator, :buyer, :buyer_operator, :last_update, jsonb(:content), :created_at, :updated_at)`,
-		sql.Named("id", obj.ID),
-		sql.Named("type", obj.Type),
-		sql.Named("version", obj.Version),
-		sql.Named("api_version", obj.APIVersion),
-		sql.Named("seller", obj.Seller),
-		sql.Named("seller_operator", obj.SellerOperator),
-		sql.Named("buyer", obj.Buyer),
-		sql.Named("buyer_operator", obj.BuyerOperator),
-		sql.Named("last_update", obj.LastUpdate),
-		sql.Named("content", obj.Content),
-		sql.Named("created_at", obj.CreatedAt),
-		sql.Named("updated_at", obj.UpdatedAt),
+		(id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, content, content_hash, created_at, updated_at)
+		VALUES (:id, :type, :version, :api_version, :seller, :seller_operator, :buyer, :buyer_operator, :last_update, jsonb(:content), :content_hash, :created_at, :updated_at)`,
+		sql.Named("id", obj.id),
+		sql.Named("type", obj.objectType),
+		sql.Named("version", obj.version),
+		sql.Named("api_version", obj.apiVersion),
+		sql.Named("seller", obj.seller),
+		sql.Named("seller_operator", obj.sellerOperator),
+		sql.Named("buyer", obj.buyer),
+		sql.Named("buyer_operator", obj.buyerOperator),
+		sql.Named("last_update", obj.lastUpdate),
+		sql.Named("content", obj.content),
+		sql.Named("content_hash", obj.contentHash),
+		sql.Named("created_at", obj.createdAt),
+		sql.Named("updated_at", obj.updatedAt),
 	)
 	if err != nil {
 		if sqliteErr, ok := errors.AsType[sqlite3.Error](err); ok {
 			if sqliteErr.Code == sqlite3.ErrConstraint && sqliteErr.ExtendedCode == sqlite3.ErrConstraintPrimaryKey {
-				return &ErrObjectExists{ID: obj.ID, Type: obj.Type}
+				return &ErrObjectExists{ID: obj.id, Type: obj.objectType}
 			}
 		}
-		return errl.Errorf("failed to create object id=%s type=%s: %w", obj.ID, obj.Type, err)
+		return errl.Errorf("failed to create object id=%s type=%s: %w", obj.id, obj.objectType, err)
 	}
 
 	if err := repo.recordOperation(tx, req, "CREATE", nil, obj); err != nil {
@@ -283,15 +288,15 @@ func (repo *DBService) GetObject(req *types.Request, id, objectType string) (*TM
 
 	var obj TMFRecord
 	err := repo.db.QueryRow(`
-		SELECT id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, json(content), random, created_at, updated_at
+		SELECT id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, json(content), content_hash, random, created_at, updated_at
 		FROM tmf_object
 		WHERE id = :id AND type = :type`,
 		sql.Named("id", id),
 		sql.Named("type", objectType),
 	).Scan(
-		&obj.ID, &obj.Type, &obj.Version, &obj.APIVersion,
-		&obj.Seller, &obj.SellerOperator, &obj.Buyer, &obj.BuyerOperator,
-		&obj.LastUpdate, &obj.Content, &obj.Random, &obj.CreatedAt, &obj.UpdatedAt,
+		&obj.id, &obj.objectType, &obj.version, &obj.apiVersion,
+		&obj.seller, &obj.sellerOperator, &obj.buyer, &obj.buyerOperator,
+		&obj.lastUpdate, &obj.content, &obj.contentHash, &obj.random, &obj.createdAt, &obj.updatedAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -311,7 +316,7 @@ func (repo *DBService) UpdateObject(req *types.Request, obj *TMFRecord) error {
 	if obj == nil {
 		return errl.Errorf("object is nil")
 	}
-	slog.Debug("dbLayer: UpdateObject", slog.String("id", obj.ID), slog.String("type", obj.Type), slog.String("version", obj.Version))
+	slog.Debug("dbLayer: UpdateObject", slog.String("id", obj.id), slog.String("type", obj.objectType), slog.String("version", obj.version))
 
 	tx, err := repo.db.Begin()
 	if err != nil {
@@ -319,45 +324,50 @@ func (repo *DBService) UpdateObject(req *types.Request, obj *TMFRecord) error {
 	}
 	defer tx.Rollback()
 
-	oldObj, err := repo.getObjectWithTx(tx, obj.ID, obj.Type)
+	oldObj, err := repo.getObjectWithTx(tx, obj.id, obj.objectType)
 	if err != nil {
 		return err
 	}
 	if oldObj == nil {
-		return &ErrObjectNotFound{ID: obj.ID, Type: obj.Type}
+		return &ErrObjectNotFound{ID: obj.id, Type: obj.objectType}
 	}
 
-	// Make sure timestamps are correct
-	obj.UpdatedAt = time.Now().Unix()
+	// Make sure timestamps and content hash are correct
+	obj.updatedAt = time.Now().Unix()
+	if obj.contentHash == "" {
+		obj.contentHash = ComputeContentHash(obj.content)
+	}
 
 	// Update the row for this object, storing the latest version and content.
 	// Note: seller and buyer are intentionally excluded from the SET clause – they cannot
 	// be changed after the object is created.
 	res, err := tx.Exec(`UPDATE tmf_object
-		SET   version     = :version,
-		      last_update = :last_update,
-		      content     = jsonb(:content),
-		      updated_at  = :updated_at
+		SET   version      = :version,
+		      last_update  = :last_update,
+		      content      = jsonb(:content),
+		      content_hash = :content_hash,
+		      updated_at   = :updated_at
 		WHERE id      = :id
 		  AND type    = :type`,
-		sql.Named("version", obj.Version),
-		sql.Named("last_update", obj.LastUpdate),
-		sql.Named("content", obj.Content),
-		sql.Named("updated_at", obj.UpdatedAt),
-		sql.Named("id", obj.ID),
-		sql.Named("type", obj.Type),
+		sql.Named("version", obj.version),
+		sql.Named("last_update", obj.lastUpdate),
+		sql.Named("content", obj.content),
+		sql.Named("content_hash", obj.contentHash),
+		sql.Named("updated_at", obj.updatedAt),
+		sql.Named("id", obj.id),
+		sql.Named("type", obj.objectType),
 	)
 	if err != nil {
-		return errl.Errorf("failed to update object id=%s type=%s: %w", obj.ID, obj.Type, err)
+		return errl.Errorf("failed to update object id=%s type=%s: %w", obj.id, obj.objectType, err)
 	}
 
 	rowsAffected, err := res.RowsAffected()
 	if err != nil {
-		return errl.Errorf("failed to get rows affected object id=%s type=%s: %w", obj.ID, obj.Type, err)
+		return errl.Errorf("failed to get rows affected object id=%s type=%s: %w", obj.id, obj.objectType, err)
 	}
 
 	if rowsAffected == 0 {
-		return &ErrObjectNotFound{ID: obj.ID, Type: obj.Type}
+		return &ErrObjectNotFound{ID: obj.id, Type: obj.objectType}
 	}
 
 	if err := repo.recordOperation(tx, req, "UPDATE", oldObj, obj); err != nil {
@@ -367,104 +377,165 @@ func (repo *DBService) UpdateObject(req *types.Request, obj *TMFRecord) error {
 	return tx.Commit()
 }
 
+// UpsertStatus reports whether UpsertObjectWithStatus inserted, updated, or
+// only touched an existing record whose canonical content hash was unchanged.
+type UpsertStatus int
+
+const (
+	UpsertCreated UpsertStatus = iota
+	UpsertUpdated
+	UpsertUnchanged
+)
+
 // UpsertObject creates or updates a TMF object.
 //
 // Semantics:
 //   - If no row exists for the given (id, type): the object is inserted.
-//   - If the same (id, type) already exists: the row is updated in-place
-//     (version, content, last_update, updated_at). Seller and buyer are NOT changed.
+//   - If the same (id, type) already exists and canonical content hash changed:
+//     the row is updated in-place (version, content, content_hash, last_update, updated_at).
+//     Seller and buyer are NOT changed.
+//   - If the same (id, type) already exists and canonical content hash matches:
+//     updated_at is touched (and content_hash backfilled if empty) without recording an audit log entry.
 func (repo *DBService) UpsertObject(req *types.Request, obj *TMFRecord) error {
+	_, err := repo.UpsertObjectWithStatus(req, obj)
+	return err
+}
+
+// UpsertObjectWithStatus behaves like UpsertObject and returns whether the row
+// was created, updated, or unchanged (with updated_at touched).
+func (repo *DBService) UpsertObjectWithStatus(req *types.Request, obj *TMFRecord) (UpsertStatus, error) {
 	if obj == nil {
-		return errl.Errorf("object is nil")
+		return UpsertUnchanged, errl.Errorf("object is nil")
 	}
-	slog.Debug("dbLayer: UpsertObject", slog.String("id", obj.ID), slog.String("type", obj.Type), slog.String("version", obj.Version))
+	slog.Debug("dbLayer: UpsertObject", slog.String("id", obj.id), slog.String("type", obj.objectType), slog.String("version", obj.version))
+
+	if obj.contentHash == "" {
+		obj.contentHash = ComputeContentHash(obj.content)
+	}
 
 	tx, err := repo.db.Begin()
 	if err != nil {
-		return errl.Errorf("failed to begin transaction: %w", err)
+		return UpsertUnchanged, errl.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
 	// Try to retrieve object to check if we already have it in our local database
 	// An object not found is not an error, instead we get a nil object and no error.
-	oldObj, err := repo.getObjectWithTx(tx, obj.ID, obj.Type)
+	oldObj, err := repo.getObjectWithTx(tx, obj.id, obj.objectType)
 	if err != nil {
-		return err
+		return UpsertUnchanged, err
 	}
 
 	now := time.Now()
-	obj.UpdatedAt = now.Unix()
+	obj.updatedAt = now.Unix()
 
-	var action string
 	if oldObj == nil {
-
 		// We dont have the object, must insert it
-		action = "CREATE"
-		obj.CreatedAt = now.Unix()
+		obj.createdAt = now.Unix()
 
 		_, err = tx.Exec(`INSERT INTO tmf_object
-			(id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, content, created_at, updated_at)
-			VALUES (:id, :type, :version, :api_version, :seller, :seller_operator, :buyer, :buyer_operator, :last_update, jsonb(:content), :created_at, :updated_at)`,
-			sql.Named("id", obj.ID),
-			sql.Named("type", obj.Type),
-			sql.Named("version", obj.Version),
-			sql.Named("api_version", obj.APIVersion),
-			sql.Named("seller", obj.Seller),
-			sql.Named("seller_operator", obj.SellerOperator),
-			sql.Named("buyer", obj.Buyer),
-			sql.Named("buyer_operator", obj.BuyerOperator),
-			sql.Named("last_update", obj.LastUpdate),
-			sql.Named("content", obj.Content),
-			sql.Named("created_at", obj.CreatedAt),
-			sql.Named("updated_at", obj.UpdatedAt),
+			(id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, content, content_hash, created_at, updated_at)
+			VALUES (:id, :type, :version, :api_version, :seller, :seller_operator, :buyer, :buyer_operator, :last_update, jsonb(:content), :content_hash, :created_at, :updated_at)`,
+			sql.Named("id", obj.id),
+			sql.Named("type", obj.objectType),
+			sql.Named("version", obj.version),
+			sql.Named("api_version", obj.apiVersion),
+			sql.Named("seller", obj.seller),
+			sql.Named("seller_operator", obj.sellerOperator),
+			sql.Named("buyer", obj.buyer),
+			sql.Named("buyer_operator", obj.buyerOperator),
+			sql.Named("last_update", obj.lastUpdate),
+			sql.Named("content", obj.content),
+			sql.Named("content_hash", obj.contentHash),
+			sql.Named("created_at", obj.createdAt),
+			sql.Named("updated_at", obj.updatedAt),
 		)
 		if err != nil {
-			return errl.Errorf("failed to insert object id=%s type=%s: %w", obj.ID, obj.Type, err)
+			return UpsertUnchanged, errl.Errorf("failed to insert object id=%s type=%s: %w", obj.id, obj.objectType, err)
 		}
 
 		// Record the CREATED operation
-		if err := repo.recordOperation(tx, req, action, nil, obj); err != nil {
-			return err
+		if err := repo.recordOperation(tx, req, "CREATE", nil, obj); err != nil {
+			return UpsertUnchanged, err
 		}
 
-		return tx.Commit()
-
-	} else {
-
-		if bytes.Equal(oldObj.Content, obj.Content) {
-			// The objects are identical, no need to do anything
-			slog.Debug("dbLayer: UpsertObject - Object not changed", slog.String("id", obj.ID), slog.String("type", obj.Type))
-			return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return UpsertUnchanged, err
 		}
-
-		action = "UPDATE"
-		obj.CreatedAt = oldObj.CreatedAt
-
-		_, err = tx.Exec(`UPDATE tmf_object
-			SET   version     = :version,
-			      last_update = :last_update,
-			      content     = jsonb(:content),
-			      updated_at  = :updated_at
-			WHERE id      = :id
-			  AND type    = :type`,
-			sql.Named("version", obj.Version),
-			sql.Named("last_update", obj.LastUpdate),
-			sql.Named("content", obj.Content),
-			sql.Named("updated_at", obj.UpdatedAt),
-			sql.Named("id", obj.ID),
-			sql.Named("type", obj.Type),
-		)
-		if err != nil {
-			return errl.Errorf("failed to update object id=%s type=%s: %w", obj.ID, obj.Type, err)
-		}
-
-		if err := repo.recordOperation(tx, req, action, oldObj, obj); err != nil {
-			return err
-		}
-
-		return tx.Commit()
+		return UpsertCreated, nil
 	}
 
+	oldHash := oldObj.contentHash
+	if oldHash == "" {
+		oldHash = ComputeContentHash(oldObj.content)
+	}
+	if oldHash == obj.contentHash {
+		// Content is identical: touch updated_at (and backfill content_hash if missing) without writing an op log.
+		_, err = tx.Exec(`UPDATE tmf_object
+			SET   updated_at   = :updated_at,
+			      content_hash = :content_hash
+			WHERE id   = :id
+			  AND type = :type`,
+			sql.Named("updated_at", obj.updatedAt),
+			sql.Named("content_hash", obj.contentHash),
+			sql.Named("id", obj.id),
+			sql.Named("type", obj.objectType),
+		)
+		if err != nil {
+			return UpsertUnchanged, errl.Errorf("failed to touch object id=%s type=%s: %w", obj.id, obj.objectType, err)
+		}
+		slog.Debug("dbLayer: UpsertObject - Object not changed, touched updated_at", slog.String("id", obj.id), slog.String("type", obj.objectType))
+		if err := tx.Commit(); err != nil {
+			return UpsertUnchanged, err
+		}
+		return UpsertUnchanged, nil
+	}
+
+	obj.createdAt = oldObj.createdAt
+
+	_, err = tx.Exec(`UPDATE tmf_object
+		SET   version      = :version,
+		      last_update  = :last_update,
+		      content      = jsonb(:content),
+		      content_hash = :content_hash,
+		      updated_at   = :updated_at
+		WHERE id      = :id
+		  AND type    = :type`,
+		sql.Named("version", obj.version),
+		sql.Named("last_update", obj.lastUpdate),
+		sql.Named("content", obj.content),
+		sql.Named("content_hash", obj.contentHash),
+		sql.Named("updated_at", obj.updatedAt),
+		sql.Named("id", obj.id),
+		sql.Named("type", obj.objectType),
+	)
+	if err != nil {
+		return UpsertUnchanged, errl.Errorf("failed to update object id=%s type=%s: %w", obj.id, obj.objectType, err)
+	}
+
+	if err := repo.recordOperation(tx, req, "UPDATE", oldObj, obj); err != nil {
+		return UpsertUnchanged, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return UpsertUnchanged, err
+	}
+	return UpsertUpdated, nil
+}
+
+// CountObjectsUpdatedBefore counts objects matching resourceName (case-insensitive)
+// whose updated_at timestamp is strictly less than beforeUnix.
+func (repo *DBService) CountObjectsUpdatedBefore(resourceName string, beforeUnix int64) (int, error) {
+	var count int
+	err := repo.db.QueryRow(
+		`SELECT COUNT(*) FROM tmf_object WHERE LOWER(type) = LOWER(?) AND updated_at < ?`,
+		resourceName,
+		beforeUnix,
+	).Scan(&count)
+	if err != nil {
+		return 0, errl.Errorf("counting unseen objects for type=%s: %w", resourceName, err)
+	}
+	return count, nil
 }
 
 // DeleteObject deletes a TMF object by its ID and type.
@@ -547,8 +618,8 @@ func (repo *DBService) ListObjects(req *types.Request, filter ObjectFilter) ([]T
 	// Loop through rows, using Scan to assign column data to struct fields.
 	for rows.Next() {
 		var obj TMFRecord
-		if err := rows.Scan(&obj.ID, &obj.Type, &obj.Version, &obj.APIVersion,
-			&obj.Seller, &obj.Buyer, &obj.LastUpdate, &obj.Content, &obj.CreatedAt, &obj.UpdatedAt, &totalCount); err != nil {
+		if err := rows.Scan(&obj.id, &obj.objectType, &obj.version, &obj.apiVersion,
+			&obj.seller, &obj.buyer, &obj.lastUpdate, &obj.content, &obj.contentHash, &obj.createdAt, &obj.updatedAt, &totalCount); err != nil {
 
 			return nil, 0, errl.Errorf("iterating over rows in query %s with args %v: %w", baseQuery, args, err)
 
@@ -602,7 +673,7 @@ func BuildSelectFromParms(resourceName string, queryValues url.Values) (query st
 
 	// The main SELECT statement
 	queryBuilder.Render(
-		`SELECT id, type, version, api_version, seller, buyer, last_update, json(content), created_at, updated_at, COUNT(*) OVER() AS total_count FROM tmf_object`,
+		`SELECT id, type, version, api_version, seller, buyer, last_update, json(content), content_hash, created_at, updated_at, COUNT(*) OVER() AS total_count FROM tmf_object`,
 	)
 
 	// The main WHERE clause: normally we expect the resource name of object to be specified, but we support a query for all object types
@@ -754,6 +825,9 @@ func BuildSelectFromParms(resourceName string, queryValues url.Values) (query st
 
 		}
 	}
+
+	// Default deterministic ordering by id so pagination stays stable across requests.
+	queryBuilder.Render(" ORDER BY id")
 
 	// Build the query, with the statement and the arguments to be used
 	sql := queryBuilder.String()

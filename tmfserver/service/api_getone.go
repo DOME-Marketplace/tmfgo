@@ -50,8 +50,8 @@ func (svc *Service) GetTMFObject(ctx context.Context, req *Request) *Response {
 	// Convert to a type-safe map representation to facilitate manipulation
 	existingObjectMap, err := existingStorageObject.ToTMFObjectMap()
 	if err != nil {
-		if len(existingStorageObject.Validations.Errors) > 0 {
-			return ErrorResponsef(http.StatusInternalServerError, "validation errors found: %s", existingStorageObject.Validations.String())
+		if validations := existingStorageObject.Validations(); len(validations.Errors) > 0 {
+			return ErrorResponsef(http.StatusInternalServerError, "validation errors found: %s", validations.String())
 		} else {
 			return ErrorResponsef(http.StatusInternalServerError, "failed to unmarshal existing object content: %w", errl.Error(err))
 		}

@@ -51,15 +51,15 @@ type TMFOpLogRecord struct {
 func (repo *DBService) getObjectWithTx(tx *sql.Tx, id, objectType string) (*TMFRecord, error) {
 	var obj TMFRecord
 	err := tx.QueryRow(`
-		SELECT id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, json(content), random, created_at, updated_at
+		SELECT id, type, version, api_version, seller, seller_operator, buyer, buyer_operator, last_update, json(content), content_hash, random, created_at, updated_at
 		FROM tmf_object
 		WHERE id = :id AND type = :type`,
 		sql.Named("id", id),
 		sql.Named("type", objectType),
 	).Scan(
-		&obj.ID, &obj.Type, &obj.Version, &obj.APIVersion,
-		&obj.Seller, &obj.SellerOperator, &obj.Buyer, &obj.BuyerOperator,
-		&obj.LastUpdate, &obj.Content, &obj.Random, &obj.CreatedAt, &obj.UpdatedAt,
+		&obj.id, &obj.objectType, &obj.version, &obj.apiVersion,
+		&obj.seller, &obj.sellerOperator, &obj.buyer, &obj.buyerOperator,
+		&obj.lastUpdate, &obj.content, &obj.contentHash, &obj.random, &obj.createdAt, &obj.updatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil // Object not found
@@ -77,22 +77,22 @@ func (repo *DBService) recordOperation(tx *sql.Tx, req *types.Request, action st
 	var oldContent, newContent any
 
 	if oldRec != nil {
-		objID = oldRec.ID
-		objType = oldRec.Type
-		oldVersion = oldRec.Version
-		oldLastUpdate = oldRec.LastUpdate
-		if len(oldRec.Content) > 0 {
-			oldContent = oldRec.Content
+		objID = oldRec.id
+		objType = oldRec.objectType
+		oldVersion = oldRec.version
+		oldLastUpdate = oldRec.lastUpdate
+		if len(oldRec.content) > 0 {
+			oldContent = oldRec.content
 		}
 	}
 
 	if newRec != nil {
-		objID = newRec.ID
-		objType = newRec.Type
-		newVersion = newRec.Version
-		newLastUpdate = newRec.LastUpdate
-		if len(newRec.Content) > 0 {
-			newContent = newRec.Content
+		objID = newRec.id
+		objType = newRec.objectType
+		newVersion = newRec.version
+		newLastUpdate = newRec.lastUpdate
+		if len(newRec.content) > 0 {
+			newContent = newRec.content
 		}
 	}
 

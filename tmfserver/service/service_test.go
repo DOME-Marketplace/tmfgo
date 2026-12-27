@@ -935,17 +935,17 @@ func seedOrganization(t *testing.T, s *Service, orgID string) string {
 		APIfamily:    "party",
 		APIVersion:   "v4",
 		ResourceName: "organization",
-		ID:           rec.ID,
+		ID:           rec.ID(),
 	}
-	if existing, err := s.storage.GetObject(req, rec.ID, "organization"); err != nil {
+	if existing, err := s.storage.GetObject(req, rec.ID(), "organization"); err != nil {
 		t.Fatalf("check org %s: %v", orgID, err)
 	} else if existing != nil {
-		return rec.ID
+		return rec.ID()
 	}
 	if err := s.storage.CreateObject(req, rec); err != nil {
 		t.Fatalf("seed org %s: %v", orgID, err)
 	}
-	return rec.ID
+	return rec.ID()
 }
 
 func TestVerifyObjectOnReplace_PreservesCallerFields(t *testing.T) {
@@ -1161,10 +1161,10 @@ func TestEnsureSellerInfo_OfflineResolution(t *testing.T) {
 			m := item.(map[string]any)
 			got[m["role"].(string)] = m
 		}
-		if got["Seller"]["id"] != sellerUUID || got["Seller"]["href"] != sellerHref || got["Seller"]["name"] != "did:elsi:"+sellerBare {
+		if got["Seller"]["id"] != sellerUUID || got["Seller"]["name"] != "did:elsi:"+sellerBare || got["Seller"]["@referredType"] != "Organization" {
 			t.Errorf("unexpected Seller entry: %#v", got["Seller"])
 		}
-		if got["SellerOperator"]["id"] != opUUID || got["SellerOperator"]["href"] != opHref || got["SellerOperator"]["name"] != "did:elsi:"+opBare {
+		if got["SellerOperator"]["id"] != opUUID || got["SellerOperator"]["name"] != "did:elsi:"+opBare || got["SellerOperator"]["@referredType"] != "Organization" {
 			t.Errorf("unexpected SellerOperator entry: %#v", got["SellerOperator"])
 		}
 	})

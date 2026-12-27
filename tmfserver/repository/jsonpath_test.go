@@ -530,6 +530,7 @@ func loadTestOfferingsDB(t *testing.T) *sql.DB {
 		"buyer_operator" TEXT DEFAULT '',
 		"last_update" TEXT DEFAULT '',
 		"content" BLOB NOT NULL,
+		"content_hash" TEXT DEFAULT '',
 		"random" INTEGER DEFAULT 0,
 		"created_at" INTEGER,
 		"updated_at" INTEGER,
@@ -922,10 +923,11 @@ func TestJSONPath_BuildSelectFromParms_EndToEnd(t *testing.T) {
 		seller     string
 		buyer      string
 		lastUpdate string
-		jsonText   string
-		createdAt  int64
-		updatedAt  int64
-		totalCount int
+		jsonText    string
+		contentHash string
+		createdAt   int64
+		updatedAt   int64
+		totalCount  int
 	}
 
 	var results []resultRecord
@@ -933,7 +935,7 @@ func TestJSONPath_BuildSelectFromParms_EndToEnd(t *testing.T) {
 		var r resultRecord
 		err := rows.Scan(
 			&r.id, &r.resType, &r.version, &r.apiVersion,
-			&r.seller, &r.buyer, &r.lastUpdate, &r.jsonText,
+			&r.seller, &r.buyer, &r.lastUpdate, &r.jsonText, &r.contentHash,
 			&r.createdAt, &r.updatedAt, &r.totalCount,
 		)
 		if err != nil {
